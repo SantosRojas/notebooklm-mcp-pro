@@ -22,6 +22,13 @@ class SessionMissingError(Exception):
     """No hay sesión de Google guardada (no se ejecutó `notebooklm login` o la ruta es errónea)."""
 
 
+class ArtifactSizeLimitError(Exception):
+    def __init__(self, size_bytes: int, limit_bytes: int) -> None:
+        self.size_bytes = size_bytes
+        self.limit_bytes = limit_bytes
+        super().__init__(f"artifact size {size_bytes} exceeds limit {limit_bytes}")
+
+
 def _is(exc: BaseException, *names: str) -> bool:
     classes = tuple(getattr(nx, n) for n in names if hasattr(nx, n))
     return bool(classes) and isinstance(exc, classes)
@@ -33,12 +40,7 @@ def is_transient(exc: BaseException) -> bool:
 
 
 def is_artifact_not_ready(exc: BaseException) -> bool:
-    """El artefacto existe pero no se puede descargar como informe (no es uno, o aún no está listo).
-
-    NotebookLM responde lo mismo en los dos casos («not ready»), que es engañoso cuando el
-    artefacto sí está terminado: solo que es un archivo, un audio o una presentación. Quien
-    llama necesita distinguirlo, y `read_report` lo resuelve consultando el tipo.
-    """
+    """El artefacto existe pero todavía no está disponible para su descarga."""
     return _is(exc, "ArtifactNotReadyError")
 
 

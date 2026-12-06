@@ -11,15 +11,17 @@ import asyncio
 import os
 import tempfile
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol
 
 from .config import Settings
-from .errors import SessionMissingError, is_transient
+from .errors import ArtifactSizeLimitError, SessionMissingError, is_transient
 from .models import (
     Answer,
+    ArtifactContent,
     ArtifactInfo,
     ChatTurn,
     ChunkHit,
@@ -38,14 +40,33 @@ from .models import (
 
 REPORT_FORMATS = ("briefing_doc", "study_guide", "blog_post", "concept_explanation", "custom")
 
+
+@dataclass(frozen=True)
+class _ArtifactReader:
+    method_name: str
+    extension: str
+    format: str
+    mime_type: str
+    output_format: str | None = None
+    binary: bool = False
+
+
 _ARTIFACT_READERS = {
-    "report": ("download_report", ".md", "markdown", None),
-    "mind_map": ("download_mind_map", ".json", "json", None),
-    "data_table": ("download_data_table", ".csv", "csv", None),
-    "quiz": ("download_quiz", ".json", "json", "json"),
-    "flashcards": ("download_flashcards", ".json", "json", "json"),
+    "report": _ArtifactReader("download_report", ".md", "markdown", "text/markdown"),
+    "mind_map": _ArtifactReader("download_mind_map", ".json", "json", "application/json"),
+    "data_table": _ArtifactReader("download_data_table", ".csv", "csv", "text/csv"),
+    "quiz": _ArtifactReader("download_quiz", ".json", "json", "application/json", "json"),
+    "flashcards": _ArtifactReader("download_flashcards", ".json", "json", "application/json", "json"),
+    "audio": _ArtifactReader("download_audio", ".m4a", "m4a", "audio/mp4", binary=True),
+    "video": _ArtifactReader("download_video", ".mp4", "mp4", "video/mp4", binary=True),
+    "infographic": _ArtifactReader("download_infographic", ".png", "png", "image/png", binary=True),
+    "slide_deck": _ArtifactReader("download_slide_deck", ".pdf", "pdf", "application/pdf", "pdf", True),
 }
-ARTIFACT_READ_FORMATS = {kind: reader[2] for kind, reader in _ARTIFACT_READERS.items()}
+ARTIFACT_READ_FORMATS = {kind: reader.format for kind, reader in _ARTIFACT_READERS.items()}
+ARTIFACT_BINARY_TYPES = frozenset(kind for kind, reader in _ARTIFACT_READERS.items() if reader.binary)
+ARTIFACT_TEXT_TYPES = frozenset(_ARTIFACT_READERS) - ARTIFACT_BINARY_TYPES
+DEFAULT_ARTIFACT_MAX_BYTES = 20 * 1024 * 1024
+MAX_ARTIFACT_MAX_BYTES = 50 * 1024 * 1024
 
 
 class Backend(Protocol):
@@ -68,7 +89,9 @@ class Backend(Protocol):
     async def list_notes(self, notebook_id: str) -> list[NoteInfo]: ...
     async def get_note(self, notebook_id: str, note_id: str) -> NoteInfo: ...
     async def list_artifacts(self, notebook_id: str) -> list[ArtifactInfo]: ...
-    async def read_artifact(self, notebook_id: str, artifact_id: str, artifact_type: str) -> str: ...
+    async def read_artifact(
+        self, notebook_id: str, artifact_id: str, artifact_type: str, max_bytes: int | None = None
+    ) -> ArtifactContent: ...
     async def read_report(self, notebook_id: str, artifact_id: str) -> str: ...
     async def generation_status(self, notebook_id: str, task_id: str) -> GenerationInfo: ...
     async def get_usage(self) -> UsageInfo: ...
@@ -360,26 +383,32 @@ class NotebookLMBackend:
     async def list_artifacts(self, notebook_id: str) -> list[ArtifactInfo]:
         return [_artifact(a) for a in await self._read(lambda c: c.artifacts.list(notebook_id=notebook_id))]
 
-    async def read_artifact(self, notebook_id: str, artifact_id: str, artifact_type: str) -> str:
+    async def read_artifact(
+        self, notebook_id: str, artifact_id: str, artifact_type: str, max_bytes: int | None = None
+    ) -> ArtifactContent:
         reader = _ARTIFACT_READERS.get(artifact_type.casefold())
         if reader is None:
-            raise ValueError(f"El artefacto de tipo {artifact_type!r} no tiene formato de texto descargable.")
-        method_name, extension, _format, output_format = reader
+            raise ValueError(f"El artefacto de tipo {artifact_type!r} no tiene una representación descargable.")
         with tempfile.TemporaryDirectory(prefix="nlm-artifact-") as tmp:
-            out = os.path.join(tmp, f"artifact{extension}")
-            kwargs = {"output_format": output_format} if output_format else {}
+            out = os.path.join(tmp, f"artifact{reader.extension}")
+            kwargs = {"output_format": reader.output_format} if reader.output_format else {}
             written = await self._read(
-                lambda c: getattr(c.artifacts, method_name)(
+                lambda c: getattr(c.artifacts, reader.method_name)(
                     notebook_id=notebook_id,
                     output_path=out,
                     artifact_id=artifact_id,
                     **kwargs,
                 )
             )
-            return Path(written or out).read_text(encoding="utf-8", errors="replace")
+            path = Path(written or out)
+            size_bytes = path.stat().st_size
+            if reader.binary and max_bytes is not None and size_bytes > max_bytes:
+                raise ArtifactSizeLimitError(size_bytes, max_bytes)
+            return ArtifactContent(path.read_bytes(), reader.format, reader.mime_type)
 
     async def read_report(self, notebook_id: str, artifact_id: str) -> str:
-        return await self.read_artifact(notebook_id, artifact_id, "report")
+        artifact = await self.read_artifact(notebook_id, artifact_id, "report")
+        return artifact.data.decode("utf-8", errors="replace")
 
     async def generation_status(self, notebook_id: str, task_id: str) -> GenerationInfo:
         return _generation(

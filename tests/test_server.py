@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import time
 from pathlib import Path
@@ -6,12 +7,13 @@ from pathlib import Path
 import pytest
 from conftest import GUIDE_MD, NB, S_FAQ, S_GUIDE, S_PENDING, FakeBackend
 from mcp import Client
+from mcp.types import AudioContent, EmbeddedResource, ImageContent
 from notebooklm import exceptions as nx
 
 from nlm_mcp import server as server_module
 from nlm_mcp.__main__ import main
 from nlm_mcp.cache import SourceCache
-from nlm_mcp.models import ArtifactInfo, GenerationInfo
+from nlm_mcp.models import ArtifactContent, ArtifactInfo, GenerationInfo
 from nlm_mcp.textdensity import density_warning
 
 
@@ -302,14 +304,57 @@ async def test_notes_artifacts_report(make_server):
 
 async def test_read_artifact_returns_paged_text_with_metadata(make_server, backend):
     backend.artifacts.append(ArtifactInfo("art-quiz", "Cuestionario", "quiz", "completed"))
-    backend.artifact_contents["art-quiz"] = '{"questions":[{"text":"Pregunta?"}]}'
+    backend.artifact_contents["art-quiz"] = ArtifactContent(
+        b'{"questions":[{"text":"Pregunta?"}]}', "json", "application/json"
+    )
     async with Client(make_server()[0]) as c:
         err, result = await call(c, "read_artifact", {"notebook_id": NB, "artifact_id": "art-quiz"})
     assert not err
     assert result["artifact_id"] == "art-quiz"
     assert result["title"] == "Cuestionario" and result["type"] == "quiz" and result["format"] == "json"
-    assert result["content"] == backend.artifact_contents["art-quiz"]
+    assert result["content"] == backend.artifact_contents["art-quiz"].data.decode()
     assert result["untrusted_content"] is True
+
+
+@pytest.mark.parametrize(
+    ("artifact_type", "artifact_format", "mime_type", "block_type"),
+    [
+        ("audio", "m4a", "audio/mp4", "audio"),
+        ("video", "mp4", "video/mp4", "resource"),
+        ("infographic", "png", "image/png", "image"),
+        ("slide_deck", "pdf", "application/pdf", "resource"),
+    ],
+)
+async def test_read_artifact_returns_multimedia_blocks(
+    make_server, backend, artifact_type, artifact_format, mime_type, block_type
+):
+    artifact_id = f"art-{artifact_type}"
+    backend.artifacts.append(ArtifactInfo(artifact_id, "Multimedia", artifact_type, "completed"))
+    backend.artifact_contents[artifact_id] = ArtifactContent(b"sample-media", artifact_format, mime_type)
+    async with Client(make_server()[0]) as c:
+        result = await c.call_tool("read_artifact", {"notebook_id": NB, "artifact_id": artifact_id})
+    assert not result.is_error
+    assert result.structured_content["mime_type"] == mime_type
+    assert result.structured_content["size_bytes"] == len(b"sample-media")
+    attachment = result.content[-1]
+    assert isinstance(attachment, {"audio": AudioContent, "image": ImageContent, "resource": EmbeddedResource}[block_type])
+    encoded = base64.b64encode(b"sample-media").decode("ascii")
+    if isinstance(attachment, (AudioContent, ImageContent)):
+        assert attachment.data == encoded
+    else:
+        resource = attachment.model_dump(by_alias=True)["resource"]
+        assert resource["blob"] == encoded and resource["mimeType"] == mime_type
+
+
+async def test_read_artifact_rejects_binary_over_requested_size(make_server, backend):
+    backend.artifacts.append(ArtifactInfo("art-video", "Vídeo", "video", "completed"))
+    backend.artifact_contents["art-video"] = ArtifactContent(b"four", "mp4", "video/mp4")
+    async with Client(make_server()[0]) as c:
+        result = await c.call_tool(
+            "read_artifact",
+            {"notebook_id": NB, "artifact_id": "art-video", "max_bytes": 3},
+        )
+    assert result.is_error and "supera el límite" in result.content[0].text
 
 
 async def test_read_artifact_rejects_binary_and_missing_artifacts(make_server):

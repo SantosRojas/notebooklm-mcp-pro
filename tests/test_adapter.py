@@ -23,6 +23,8 @@ from notebooklm import (
 from notebooklm.types import NotebookDescription, SourceFulltext, SourceGuide, SourceStatus
 
 from nlm_mcp.backend import NotebookLMBackend, _label
+from nlm_mcp.errors import ArtifactSizeLimitError
+from nlm_mcp.models import ArtifactContent
 
 NOW = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -125,27 +127,44 @@ async def test_chat_notes_artifacts(backend):
 
 
 @pytest.mark.parametrize(
-    ("artifact_type", "method_name", "format_arg"),
+    ("artifact_type", "method_name", "format_arg", "artifact_format", "mime_type", "binary"),
     [
-        ("report", "download_report", None),
-        ("mind_map", "download_mind_map", None),
-        ("data_table", "download_data_table", None),
-        ("quiz", "download_quiz", "json"),
-        ("flashcards", "download_flashcards", "json"),
+        ("report", "download_report", None, "markdown", "text/markdown", False),
+        ("mind_map", "download_mind_map", None, "json", "application/json", False),
+        ("data_table", "download_data_table", None, "csv", "text/csv", False),
+        ("quiz", "download_quiz", "json", "json", "application/json", False),
+        ("flashcards", "download_flashcards", "json", "json", "application/json", False),
+        ("audio", "download_audio", None, "m4a", "audio/mp4", True),
+        ("video", "download_video", None, "mp4", "video/mp4", True),
+        ("infographic", "download_infographic", None, "png", "image/png", True),
+        ("slide_deck", "download_slide_deck", "pdf", "pdf", "application/pdf", True),
     ],
 )
-async def test_read_artifact_downloads_text_formats(backend, artifact_type, method_name, format_arg):
+async def test_read_artifact_downloads_supported_formats(
+    backend, artifact_type, method_name, format_arg, artifact_format, mime_type, binary
+):
     calls = []
 
     async def download(notebook_id, output_path, artifact_id, **kwargs):
         calls.append((notebook_id, artifact_id, kwargs))
-        Path(output_path).write_text("contenido descargado", encoding="utf-8")
+        Path(output_path).write_bytes(b"contenido descargado")
         return output_path
 
     backend._client.artifacts = _Ns(**{method_name: download})
-    content = await backend.read_artifact("nb1", "a1", artifact_type)
-    assert content == "contenido descargado"
+    content = await backend.read_artifact("nb1", "a1", artifact_type, 1024 if binary else None)
+    assert content == ArtifactContent(b"contenido descargado", artifact_format, mime_type)
     assert calls == [("nb1", "a1", {"output_format": format_arg} if format_arg else {})]
+
+
+async def test_read_binary_artifact_enforces_limit_before_loading_file(backend):
+    async def download(notebook_id, output_path, artifact_id, **kwargs):
+        Path(output_path).write_bytes(b"four")
+        return output_path
+
+    backend._client.artifacts = _Ns(download_video=download)
+    with pytest.raises(ArtifactSizeLimitError) as exc_info:
+        await backend.read_artifact("nb1", "video-1", "video", 3)
+    assert (exc_info.value.size_bytes, exc_info.value.limit_bytes) == (4, 3)
 
 
 async def test_report_format_names_exist_in_library():

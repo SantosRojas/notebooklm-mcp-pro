@@ -7,7 +7,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 
 ### Añadido
 
-- `read_artifact` lee y pagina el contenido textual de informes, cuestionarios, tarjetas, mapas mentales y tablas de Studio; audio, vídeo, imágenes y presentaciones se identifican explícitamente como binarios. `read_report` se conserva por compatibilidad.
+- `read_artifact` lee y pagina informes, cuestionarios, tarjetas, mapas mentales y tablas; devuelve audio e infografías como contenido MCP multimedia y vídeo/presentaciones como adjuntos binarios. Los adjuntos tienen límite predeterminado de 20 MiB (máximo 50 MiB); `read_report` se conserva por compatibilidad.
 - `health_check` informa la **antigüedad de la sesión** (`session.age_days`, `stale` a partir de 7 días) con
   un aviso de reloguear: la caducidad de las cookies de Google no avisa y rompía las lecturas sin diagnóstico.
 - `export_markdown` (notebook completo) es **incremental**: guarda el hash de cada fuente en `.manifest.json`, reescribe

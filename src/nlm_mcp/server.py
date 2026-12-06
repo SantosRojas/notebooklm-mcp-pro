@@ -31,15 +31,32 @@ from typing import Annotated, Any
 from urllib.parse import urlparse
 
 from mcp.server.mcpserver import MCPServer
-from mcp.types import ToolAnnotations
+from mcp.types import (
+    AudioContent,
+    BlobResourceContents,
+    CallToolResult,
+    ContentBlock,
+    EmbeddedResource,
+    ImageContent,
+    TextContent,
+    ToolAnnotations,
+)
 from pydantic import Field
 
 from . import __version__, bm25, mdtools
 from .answerfmt import split_suggestions
-from .backend import ARTIFACT_READ_FORMATS, REPORT_FORMATS, Backend, NotebookLMBackend
+from .backend import (
+    ARTIFACT_BINARY_TYPES,
+    ARTIFACT_READ_FORMATS,
+    DEFAULT_ARTIFACT_MAX_BYTES,
+    MAX_ARTIFACT_MAX_BYTES,
+    REPORT_FORMATS,
+    Backend,
+    NotebookLMBackend,
+)
 from .cache import _atomic_write, _private_mkdir
 from .config import Settings
-from .errors import describe, guard, guard_resource, is_artifact_not_ready
+from .errors import ArtifactSizeLimitError, describe, guard, guard_resource, is_artifact_not_ready
 from .state import AppState
 from .strict_inputs import apply_strict_arguments
 from .textdensity import density_warning
@@ -754,25 +771,45 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         max_chars: Annotated[
             int | None, Field(description="Tamaño de página. Por defecto y máximo: NLM_MAX_CHARS.")
         ] = None,
-    ) -> dict[str, Any]:
-        """Lee artefactos de Studio con representación textual: informes, cuestionarios, tarjetas, mapas y tablas."""
+        max_bytes: Annotated[
+            int | None,
+            Field(
+                description="Límite para adjuntos binarios. Por defecto 20 MiB; máximo 50 MiB.",
+                ge=1,
+                le=MAX_ARTIFACT_MAX_BYTES,
+            ),
+        ] = None,
+    ) -> CallToolResult:
+        """Lee artefactos textuales o adjunta audio, vídeo, infografías y presentaciones generados en Studio."""
         nb, aid = validate_id(notebook_id, "notebook_id"), validate_id(artifact_id, "artifact_id")
         items = await state.run(backend.list_artifacts(nb))
         artifact = next((item for item in items if item.id == aid), None)
         if artifact is None:
             raise UserError("El artefacto no existe en este notebook (consúltalo con list_artifacts).")
-        output_format = ARTIFACT_READ_FORMATS.get(artifact.type.casefold())
+        artifact_type = artifact.type.casefold()
+        output_format = ARTIFACT_READ_FORMATS.get(artifact_type)
         if output_format is None:
             raise UserError(
-                f"El artefacto {aid} es de tipo «{artifact.type}» y no tiene una representación textual "
-                "compatible con read_artifact. Se admiten report, quiz, flashcards, mind_map y data_table; "
-                "audio, vídeo, imágenes y presentaciones son binarios."
+                f"El artefacto {aid} es de tipo «{artifact.type}» y no tiene una representación compatible "
+                "con read_artifact. Se admiten report, quiz, flashcards, mind_map, data_table, audio, video, "
+                "infographic y slide_deck."
             )
+        is_binary = artifact_type in ARTIFACT_BINARY_TYPES
+        if is_binary and (offset != 0 or max_chars is not None):
+            raise UserError("offset y max_chars solo se aplican a artefactos textuales.")
+        if not is_binary and max_bytes is not None:
+            raise UserError("max_bytes solo se aplica a audio, vídeo, infografías y presentaciones.")
+        byte_limit = (max_bytes or DEFAULT_ARTIFACT_MAX_BYTES) if is_binary else None
         try:
-            text = await state.run(
-                backend.read_artifact(nb, aid, artifact.type),
+            content = await state.run(
+                backend.read_artifact(nb, aid, artifact.type, byte_limit),
                 timeout_factor=2,
             )
+        except ArtifactSizeLimitError as exc:
+            raise UserError(
+                f"El artefacto pesa {exc.size_bytes} bytes y supera el límite de {exc.limit_bytes} bytes. "
+                f"Reintenta con max_bytes (máximo {MAX_ARTIFACT_MAX_BYTES} bytes)."
+            ) from None
         except Exception as exc:  # noqa: BLE001 - solo se traduce el estado conocido de artefacto
             if not is_artifact_not_ready(exc):
                 raise
@@ -780,7 +817,45 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
                 f"El artefacto {aid} (tipo «{artifact.type}») todavía no está disponible. "
                 "Reintenta cuando termine la generación."
             ) from None
-        return {
+        if is_binary:
+            size_bytes = len(content.data)
+            if byte_limit is not None and size_bytes > byte_limit:
+                raise UserError(
+                    f"El artefacto pesa {size_bytes} bytes y supera el límite de {byte_limit} bytes. "
+                    f"Reintenta con max_bytes (máximo {MAX_ARTIFACT_MAX_BYTES} bytes)."
+                )
+            encoded = base64.b64encode(content.data).decode("ascii")
+            metadata = {
+                "artifact_id": aid,
+                "title": artifact.title,
+                "type": artifact.type,
+                "format": content.format,
+                "mime_type": content.mime_type,
+                "size_bytes": size_bytes,
+                "untrusted_content": True,
+            }
+            if artifact_type == "audio":
+                attachment: ContentBlock = AudioContent(data=encoded, mime_type=content.mime_type)
+            elif artifact_type == "infographic":
+                attachment = ImageContent(data=encoded, mime_type=content.mime_type)
+            else:
+                attachment = EmbeddedResource(
+                    resource=BlobResourceContents(
+                        uri=f"notebooklm://notebooks/{nb}/artifacts/{aid}/{content.format}",
+                        mime_type=content.mime_type,
+                        blob=encoded,
+                    )
+                )
+            return CallToolResult(
+                content=[
+                    TextContent(text=json.dumps(metadata, ensure_ascii=False)),
+                    attachment,
+                ],
+                structured_content=metadata,
+            )
+
+        text = content.data.decode("utf-8", errors="replace")
+        result = {
             "artifact_id": aid,
             "title": artifact.title,
             "type": artifact.type,
@@ -788,6 +863,10 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             **mdtools.paginate(text, offset, _page_size(settings, max_chars)),
             "untrusted_content": True,
         }
+        return CallToolResult(
+            content=[TextContent(text=json.dumps(result, ensure_ascii=False))],
+            structured_content=result,
+        )
 
     async def _artifact_type(nb: str, aid: str) -> str | None:
         """Tipo del artefacto, para explicar por qué `read_report` no pudo leerlo."""

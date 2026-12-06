@@ -10,6 +10,7 @@ from notebooklm import exceptions as nx
 from nlm_mcp.config import Settings
 from nlm_mcp.models import (
     Answer,
+    ArtifactContent,
     ArtifactInfo,
     ChatTurn,
     ChunkHit,
@@ -78,7 +79,7 @@ class FakeBackend:
             ArtifactInfo("art-file", "opencode_spec.md", "file", "completed"),
             ArtifactInfo("art-pending", "Informe en curso", "report", "pending"),
         ]
-        self.artifact_contents: dict[str, str] = {}
+        self.artifact_contents: dict[str, ArtifactContent] = {}
         # Fallo simulado para comprobar que un error no relacionado no se disfraza de otro.
         self.report_error: Exception | None = None
         self.deleted: list[str] = []
@@ -115,10 +116,13 @@ class FakeBackend:
     async def list_artifacts(self, nb):
         return list(self.artifacts)
 
-    async def read_artifact(self, nb, aid, artifact_type):
+    async def read_artifact(self, nb, aid, artifact_type, max_bytes=None):
         if self.report_error is not None:
             raise self.report_error
-        return self.artifact_contents.get(aid, f"contenido {artifact_type}")
+        return self.artifact_contents.get(
+            aid,
+            ArtifactContent(f"contenido {artifact_type}".encode(), "json", "application/json"),
+        )
 
     async def read_report(self, nb, aid):
         if self.report_error is not None:

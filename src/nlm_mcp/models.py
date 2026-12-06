@@ -100,6 +100,13 @@ class ArtifactInfo(_Model):
     url: str | None = None
 
 
+@dataclass(frozen=True)
+class ArtifactContent:
+    data: bytes
+    format: str
+    mime_type: str
+
+
 @dataclass
 class GenerationInfo(_Model):
     task_id: str
