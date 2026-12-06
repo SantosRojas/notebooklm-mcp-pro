@@ -4,7 +4,7 @@
     "servers": {
       "notebooklm": {
         "type": "local",
-        "command": ["C:\\Projects\\PYTHON\\notebooklm-mcp\\.venv\\Scripts\\notebooklm-mcp-pro.exe"],
+        "command": ["C:\\RUTA\\A\\notebooklm-mcp-pro\\.venv\\Scripts\\notebooklm-mcp-pro.exe"],
         "environment": {
           "NLM_MCP_MODE": "readonly"
         }

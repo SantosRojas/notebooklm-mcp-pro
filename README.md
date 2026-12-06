@@ -122,7 +122,7 @@ el campo equivalente es `enabled` (su inverso); V2 sigue aceptando esa forma, pe
 | `source_stats` | Radiografía local **sin cuota**: por fuente (caracteres, palabras, encabezados, términos dominantes) o, sin `notebook_id`, resumen de toda la caché (fuentes, caracteres, antigüedad) |
 | `ask_notebook` | Pregunta con respuesta **y citas** a las fuentes (ver nota); si NotebookLM cierra con una oferta de Studio, va en `suggestions` y no ensucia `answer` |
 | `list_notes`, `read_note` | Notas del notebook |
-| `list_artifacts`, `read_report`, `get_generation_status` | Informes y su estado: `read_report` lee los de tipo `report` (los de `generate_report`), `get_generation_status` acepta `wait_seconds` y espera el estado terminal |
+| `list_artifacts`, `read_artifact`, `read_report`, `get_generation_status` | Lee informes, cuestionarios, tarjetas, mapas mentales y tablas con `read_artifact`; `read_report` se conserva para informes. Audio, vídeo, imágenes y presentaciones son binarios |
 | `get_usage` | Cuota de la cuenta (ventanas y acciones con capacidad restante). Si la cuenta no la expone, responde `status: disabled` |
 | `get_chat_history` | Historial de chat del notebook (turnos pregunta/respuesta) |
 | `sync_notebook` | Descarga todas las fuentes a la caché local |
@@ -256,9 +256,10 @@ uv run --extra dev ruff format --check .
 uv run --extra dev mypy
 ```
 
-111 pruebas: unitarias (config, validadores, Markdown, BM25, caché), de servidor completo con un cliente MCP
-en memoria (modos, gating de seguridad, paginación, búsqueda local en una o varias notebooks, grep con
-contexto, exportación incremental y a una carpeta elegida, errores, escritura, borrado, recursos, prompts,
+119 pruebas (118 pasan, 1 omitida): unitarias (config, validadores, Markdown, BM25, caché), de servidor
+completo con un cliente MCP en memoria (modos, gating de seguridad, paginación, búsqueda local en una o
+varias notebooks, grep con contexto, exportación incremental y a una carpeta elegida, errores, escritura,
+borrado, recursos, prompts,
 CLI, generaciones con y sin espera, cuota e historial) y del adaptador
 contra los **modelos reales** de `notebooklm-py` (incluidos los reintentos ante errores transitorios).
 `ruff check`, `ruff format --check` y `mypy` (configuración laxa, solo `src/`) y las pruebas corren en CI en cada push
@@ -280,7 +281,7 @@ y una lectura sobre un notebook de prueba.
 | «Google aplicó un límite» | Baja `NLM_MAX_CONCURRENCY` y espera unos minutos |
 | `read_source` devuelve poco | Es una página: sigue con `next_offset` o usa `read_source_section` |
 | Una fuente no aparece en búsquedas locales | Solo se descargan fuentes en estado `ready`; revisa `list_sources` |
-| `read_report` dice que el artefacto «no es un informe» | Es un archivo, audio o presentación: solo los de tipo `report` tienen texto. Para fuentes usa `export_markdown`; para notas, `read_note` |
+| `read_artifact` dice que el artefacto no tiene representación textual | Audio, vídeo, imágenes y presentaciones son binarios; `read_artifact` admite informes, cuestionarios, tarjetas, mapas mentales y tablas |
 | `get_usage` devuelve `status: disabled` | La API interna de cuota no está habilitada para esa cuenta; el resto de herramientas funciona igual |
 | `add_source_file` / `add_source_base64` dice «deshabilitada» | Define `NLM_UPLOAD_DIRS` (lo mismo anuncia `health_check.file_upload_hint`) y reinicia el cliente MCP |
 | `text_density_warning` en una subida | Pocas palabras para el tamaño: el material es de imágenes/escaneado y puede quedar sin cubrir. Añade una fuente de texto complementaria |

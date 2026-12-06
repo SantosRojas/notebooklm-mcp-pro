@@ -7,6 +7,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 
 ### Añadido
 
+- `read_artifact` lee y pagina el contenido textual de informes, cuestionarios, tarjetas, mapas mentales y tablas de Studio; audio, vídeo, imágenes y presentaciones se identifican explícitamente como binarios. `read_report` se conserva por compatibilidad.
 - `health_check` informa la **antigüedad de la sesión** (`session.age_days`, `stale` a partir de 7 días) con
   un aviso de reloguear: la caducidad de las cookies de Google no avisa y rompía las lecturas sin diagnóstico.
 - `export_markdown` (notebook completo) es **incremental**: guarda el hash de cada fuente en `.manifest.json`, reescribe
@@ -100,7 +101,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
   tope). `notebooks_scanned` se calcula ahora a partir de esa lista, de modo que ambos campos no pueden
   contradecirse.
 - Verificación de calidad ampliada a `ruff format --check` y a las pruebas del barrido entre notebooks
-  (110 en total, 1 omitida). El catálogo de solo lectura sigue en 23; `readwrite` pasa a +10 tools.
+  (118 pasaron, 1 omitida). El catálogo de solo lectura sigue en 23; `readwrite` pasa a +10 tools.
 
 ### Corregido
 
@@ -134,8 +135,19 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 - `grep`: `truncated` ya no da falsos positivos cuando las coincidencias llegan
   exactamente al tope; con regex, el escaneo se corta entre líneas tras ~5 s
   (`timed_out: true`) para que un patrón patológico no cuelgue la herramienta.
+- `grep` con regex inicia su presupuesto después de descargar fuentes; ya no agota el tiempo
+  mientras la red prepara una caché fría e informa qué notebooks se quedaron sin escanear.
+- `export_markdown`: el manifiesto se indexa por ID completo de fuente y migra el formato anterior;
+  renombrar una fuente reemplaza su archivo previo sin dejar exportaciones duplicadas.
+- `source_stats` sin notebook usa el recuento guardado en metadatos y lee la caché en un hilo,
+  sin cargar todo el Markdown en memoria ni bloquear el event loop.
+- `keyword_search` y `grep` deduplican `notebook_ids`; el índice BM25 se conserva con LRU acotado
+  en lugar de vaciarse al superar ocho notebooks.
+- `get_generation_status` limita el último intervalo de espera al tiempo restante solicitado.
 - `backend.py`: todas las llamadas a `notebooklm-py` usan argumentos nombrados, para que un
   cambio de orden de parámetros en la librería no invierta silenciosamente título/contenido.
+- `backend.py`: los reintentos HTTP internos de `notebooklm-py` se desactivan con `ClientConfig`;
+  `NLM_RETRIES` queda como única capa de reintento y la descripción del notebook usa esa misma ruta.
 - `audit.jsonl`: ahora rota por tamaño (default 10 MiB, configurable con
   `NLM_AUDIT_MAX_BYTES`), conservando una generación en `.1`.
 - `ask_notebook`: `conversation_id` se valida de forma permisiva (solo viaje por RPC);

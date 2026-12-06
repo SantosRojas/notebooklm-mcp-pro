@@ -6,6 +6,7 @@ pruebas fallan antes de que lo haga el servidor en producción.
 """
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from conftest import make_settings
@@ -123,6 +124,30 @@ async def test_chat_notes_artifacts(backend):
     assert (await backend.generation_status("nb1", "t1")).status == "completed"
 
 
+@pytest.mark.parametrize(
+    ("artifact_type", "method_name", "format_arg"),
+    [
+        ("report", "download_report", None),
+        ("mind_map", "download_mind_map", None),
+        ("data_table", "download_data_table", None),
+        ("quiz", "download_quiz", "json"),
+        ("flashcards", "download_flashcards", "json"),
+    ],
+)
+async def test_read_artifact_downloads_text_formats(backend, artifact_type, method_name, format_arg):
+    calls = []
+
+    async def download(notebook_id, output_path, artifact_id, **kwargs):
+        calls.append((notebook_id, artifact_id, kwargs))
+        Path(output_path).write_text("contenido descargado", encoding="utf-8")
+        return output_path
+
+    backend._client.artifacts = _Ns(**{method_name: download})
+    content = await backend.read_artifact("nb1", "a1", artifact_type)
+    assert content == "contenido descargado"
+    assert calls == [("nb1", "a1", {"output_format": format_arg} if format_arg else {})]
+
+
 async def test_report_format_names_exist_in_library():
     from notebooklm import ReportFormat
 
@@ -180,6 +205,30 @@ async def test_retry_does_not_apply_to_permanent_errors(tmp_path):
     with pytest.raises(nx.NotFoundError):
         await backend.list_notebooks()
     assert calls["n"] == 1  # NotFoundError no es transitorio: se propaga de inmediato
+
+
+async def test_client_disables_nested_retries_with_supported_config(tmp_path, monkeypatch):
+    from notebooklm import NotebookLMClient
+    from notebooklm.options import ClientConfig, RetryOptions
+
+    backend = NotebookLMBackend(make_settings(tmp_path))
+    calls = {}
+
+    class _Context:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *args):
+            return None
+
+    monkeypatch.setattr(
+        NotebookLMClient,
+        "from_storage",
+        classmethod(lambda cls, **kwargs: calls.update(kwargs) or _Context()),
+    )
+    await backend._c()
+    assert isinstance(calls["config"], ClientConfig)
+    assert calls["config"].retry == RetryOptions(rate_limit_max_retries=0, server_error_max_retries=0)
 
 
 def test_label_handles_enums_and_none():

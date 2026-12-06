@@ -1,13 +1,15 @@
+import json
 import os
 import re
 
 import pytest
-from conftest import GUIDE_MD
+from conftest import GUIDE_MD, FakeBackend
 
 from nlm_mcp import bm25, mdtools
 from nlm_mcp.cache import SourceCache
 from nlm_mcp.config import Settings, load_dotenv
 from nlm_mcp.models import SourceContent
+from nlm_mcp.state import AppState
 from nlm_mcp.validators import UserError, resolve_upload_path, validate_id, validate_regex
 
 
@@ -188,11 +190,32 @@ def test_cache_roundtrip_ttl_and_perms(tmp_path):
     assert cache.get("nb", "s1") is None
     cache.put("nb", item)
     assert cache.get("nb", "s1").content == "contenido"
+    assert cache.char_count("nb", "s1") == 9
     assert cache.cached_ids("nb") == ["s1"]
     if os.name != "nt":
         assert oct((tmp_path / "notebooks" / "nb" / "s1.md").stat().st_mode & 0o777) == "0o600"
     cache.invalidate("nb", "s1")
     assert cache.get("nb", "s1") is None
+
+
+def test_cache_char_count_falls_back_for_existing_metadata(tmp_path):
+    cache = SourceCache(tmp_path, ttl=1000)
+    cache.put("nb", SourceContent("s1", "T", "contenido", 9))
+    meta = tmp_path / "notebooks" / "nb" / "s1.meta.json"
+    info = json.loads(meta.read_text(encoding="utf-8"))
+    info.pop("char_count")
+    meta.write_text(json.dumps(info), encoding="utf-8")
+    assert cache.char_count("nb", "s1") == len("contenido")
+
+
+def test_bm25_cache_is_bounded_lru(tmp_path):
+    state = AppState(Settings.from_env({"NLM_CACHE_DIR": str(tmp_path)}), FakeBackend())
+    for index in range(32):
+        state.bm25_for(f"nb-{index}", [])
+    state.bm25_for("nb-0", [])
+    state.bm25_for("nb-new", [])
+    assert len(state._bm25) == 32
+    assert "nb-0" in state._bm25 and "nb-1" not in state._bm25
 
 
 def test_cache_ignores_orphan_temp_files(tmp_path):

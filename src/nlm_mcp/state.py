@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections import OrderedDict
 from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass, field
 from dataclasses import replace as dc_replace
+from threading import Lock
 from typing import Any, TypeVar
 
 from .audit import AuditLog
@@ -21,6 +23,7 @@ from .models import SourceContent, SourceInfo
 
 log = logging.getLogger("nlm_mcp")
 T = TypeVar("T")
+_BM25_CACHE_MAX = 32
 
 
 @dataclass
@@ -42,7 +45,8 @@ class AppState:
         self.audit = AuditLog(settings.audit_log, max_bytes=settings.audit_max_bytes)
         self._sem = asyncio.Semaphore(settings.max_concurrency)
         self._locks: dict[tuple[str, str], _LockEntry] = {}
-        self._bm25: dict[str, tuple[tuple, BM25Index]] = {}
+        self._bm25: OrderedDict[str, tuple[tuple, BM25Index]] = OrderedDict()
+        self._bm25_lock = Lock()
 
     # ── llamadas al backend con límite de concurrencia y timeout ──
     async def run(self, awaitable: Awaitable[T], timeout_factor: float = 1.0) -> T:
@@ -153,11 +157,13 @@ class AppState:
             if item is not None:
                 cached.append((s.id, s.title, item.content))
         sig = self.cache.signature(notebook_id, [c[0] for c in cached])
-        key = f"{notebook_id}:{hash(sig)}"
-        hit = self._bm25.get(key)
-        if hit is None or hit[0] != sig:
-            if len(self._bm25) > 8:
-                self._bm25.clear()
-            hit = (sig, BM25Index(cached))
-            self._bm25[key] = hit
-        return hit[1], len(cached)
+        with self._bm25_lock:
+            hit = self._bm25.get(notebook_id)
+            if hit is None or hit[0] != sig:
+                hit = (sig, BM25Index(cached))
+                self._bm25[notebook_id] = hit
+                while len(self._bm25) > _BM25_CACHE_MAX:
+                    self._bm25.popitem(last=False)
+            else:
+                self._bm25.move_to_end(notebook_id)
+            return hit[1], len(cached)

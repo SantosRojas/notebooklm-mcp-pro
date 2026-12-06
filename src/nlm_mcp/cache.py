@@ -88,7 +88,14 @@ class SourceCache:
         _atomic_write(self._md(notebook_id, item.source_id), item.content)
         _atomic_write(
             self._meta(notebook_id, item.source_id),
-            json.dumps({"title": item.title, "url": item.url, "fetched_at": time.time()}),
+            json.dumps(
+                {
+                    "title": item.title,
+                    "url": item.url,
+                    "char_count": len(item.content),
+                    "fetched_at": time.time(),
+                }
+            ),
         )
 
     def cached_ids(self, notebook_id: str) -> list[str]:
@@ -104,6 +111,20 @@ class SourceCache:
             info = json.loads(self._meta(notebook_id, source_id).read_text(encoding="utf-8"))
             return max(0.0, time.time() - float(info["fetched_at"]))
         except (OSError, ValueError, KeyError):
+            return None
+
+    def char_count(self, notebook_id: str, source_id: str) -> int | None:
+        """Lee el tamaño desde metadatos; calcula el valor para cachés anteriores."""
+        try:
+            info = json.loads(self._meta(notebook_id, source_id).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        count = info.get("char_count")
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+            return count
+        try:
+            return len(self._md(notebook_id, source_id).read_text(encoding="utf-8"))
+        except OSError:
             return None
 
     def invalidate(self, notebook_id: str, source_id: str | None = None) -> None:

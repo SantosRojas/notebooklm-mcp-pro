@@ -1,4 +1,6 @@
+import asyncio
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -6,8 +8,10 @@ from conftest import GUIDE_MD, NB, S_FAQ, S_GUIDE, S_PENDING, FakeBackend
 from mcp import Client
 from notebooklm import exceptions as nx
 
+from nlm_mcp import server as server_module
 from nlm_mcp.__main__ import main
 from nlm_mcp.cache import SourceCache
+from nlm_mcp.models import ArtifactInfo, GenerationInfo
 from nlm_mcp.textdensity import density_warning
 
 
@@ -26,7 +30,14 @@ async def tool_names(server):
 # ── gating de seguridad ──
 async def test_readonly_registers_no_write_tools(make_server):
     names = await tool_names(make_server()[0])
-    assert {"read_source", "keyword_search", "grep", "ask_notebook", "export_markdown"} <= names
+    assert {
+        "read_source",
+        "keyword_search",
+        "grep",
+        "ask_notebook",
+        "export_markdown",
+        "read_artifact",
+    } <= names
     for forbidden in (
         "create_notebook",
         "add_source_url",
@@ -53,7 +64,7 @@ async def test_readonly_registers_no_write_tools(make_server):
         assert expected in names
     # el catálogo consolidado no debe volver a crecer por sorpresa (grep y keyword_search
     # absorben sus variantes "entre notebooks"; export, generación y estado local sus modos).
-    assert len(names) == 23
+    assert len(names) == 24
 
 
 async def test_readwrite_without_destructive(make_server):
@@ -220,6 +231,23 @@ async def test_grep_literal_vs_regex(make_server):
         assert err and "regular inválida" in msg
 
 
+async def test_grep_regex_cold_cache_budget_starts_after_download(make_server, backend, monkeypatch):
+    monkeypatch.setattr(server_module, "_REGEX_SCAN_BUDGET_SECONDS", 0.2)
+    original = backend.get_source_markdown
+
+    async def slow_download(notebook_id, source_id):
+        await asyncio.sleep(0.25)
+        return await original(notebook_id, source_id)
+
+    monkeypatch.setattr(backend, "get_source_markdown", slow_download)
+    async with Client(make_server()[0]) as c:
+        err, result = await call(
+            c, "grep", {"notebook_id": NB, "pattern": "factura.*SUNAT", "literal": False}
+        )
+    assert not err and result["count"] == 1
+    assert result["timed_out"] is None and result["timed_out_notebooks"] == []
+
+
 async def test_sync_reports_and_removes_deleted(make_server, backend):
     async with Client(make_server()[0]) as c:
         _, r = await call(c, "sync_notebook", {"notebook_id": NB})
@@ -270,6 +298,38 @@ async def test_notes_artifacts_report(make_server):
         assert rp["content"].startswith("# Informe")
         _, g = await call(c, "get_generation_status", {"notebook_id": NB, "task_id": "task-1"})
         assert g["status"] == "completed"
+
+
+async def test_read_artifact_returns_paged_text_with_metadata(make_server, backend):
+    backend.artifacts.append(ArtifactInfo("art-quiz", "Cuestionario", "quiz", "completed"))
+    backend.artifact_contents["art-quiz"] = '{"questions":[{"text":"Pregunta?"}]}'
+    async with Client(make_server()[0]) as c:
+        err, result = await call(c, "read_artifact", {"notebook_id": NB, "artifact_id": "art-quiz"})
+    assert not err
+    assert result["artifact_id"] == "art-quiz"
+    assert result["title"] == "Cuestionario" and result["type"] == "quiz" and result["format"] == "json"
+    assert result["content"] == backend.artifact_contents["art-quiz"]
+    assert result["untrusted_content"] is True
+
+
+async def test_read_artifact_rejects_binary_and_missing_artifacts(make_server):
+    async with Client(make_server()[0]) as c:
+        err, binary = await call(c, "read_artifact", {"notebook_id": NB, "artifact_id": "art-file"})
+        missing, not_found = await call(c, "read_artifact", {"notebook_id": NB, "artifact_id": "missing"})
+    assert err and "tipo «file»" in binary and "audio" in binary
+    assert missing and "no existe" in not_found
+
+
+async def test_read_artifact_translates_not_ready_but_preserves_network_errors(make_server, backend):
+    backend.report_error = nx.ArtifactNotReadyError("art-pending")
+    async with Client(make_server()[0]) as c:
+        not_ready, message = await call(c, "read_artifact", {"notebook_id": NB, "artifact_id": "art-pending"})
+    assert not_ready and "todavía no está disponible" in message
+
+    backend.report_error = nx.NetworkError("sin red")
+    async with Client(make_server()[0]) as c:
+        network_error, message = await call(c, "read_artifact", {"notebook_id": NB, "artifact_id": "art-pending"})
+    assert network_error and "Error de red" in message and "no está disponible" not in message
 
 
 async def test_read_report_explains_non_report_artifact(make_server):
@@ -600,6 +660,22 @@ async def test_get_generation_status_consulta_y_espera(make_server):
         assert not err and esperando["final"] is True and esperando["status"] == "completed"
 
 
+async def test_get_generation_status_caps_final_sleep(make_server, backend):
+    async def missing_status(notebook_id, task_id):
+        return GenerationInfo(task_id, "not_found")
+
+    backend.generation_status = missing_status
+    started = time.monotonic()
+    async with Client(make_server()[0]) as c:
+        err, result = await call(
+            c,
+            "get_generation_status",
+            {"notebook_id": NB, "task_id": "missing", "wait_seconds": 2, "poll_interval_seconds": 10},
+        )
+    assert not err and result["final"] is False
+    assert time.monotonic() - started < 4
+
+
 async def test_contratos_uniformes_de_listado_y_barrido(make_server):
     server, _ = make_server()
     async with Client(server) as c:
@@ -759,6 +835,18 @@ async def test_grep_entre_notebooks_etiqueta_origen(make_server):
         assert all(m["notebook_title"] is None for m in solo["matches"])
 
 
+async def test_notebook_ids_are_deduplicated_before_limit(make_server):
+    async with Client(make_server()[0]) as c:
+        err, data = await call(
+            c,
+            "keyword_search",
+            {"query": "facturacion", "notebook_ids": [NB, NB, "nb-222"], "max_notebooks": 2},
+        )
+    assert not err
+    assert data["notebooks_requested"] == 2
+    assert data["notebooks_scanned_ids"] == [NB, "nb-222"]
+
+
 async def test_grep_tope_global_marca_truncated(make_server):
     async with Client(make_server()[0]) as c:
         err, data = await call(c, "grep", {"pattern": "de", "max_matches": 1})
@@ -876,6 +964,32 @@ async def test_export_markdown_incremental(make_server, backend):
         err, quinto = await call(c, "export_markdown", {"notebook_id": NB})
         assert not err and quinto["files_count"] == 1 and quinto["removed"] == 1
         assert not [f for f in out.glob("*.md") if S_FAQ[:8] in f.name]
+
+
+async def test_export_rename_migrates_manifest_and_removes_old_file(make_server, backend):
+    server, _ = make_server()
+    async with Client(server) as c:
+        err, first = await call(c, "export_markdown", {"notebook_id": NB})
+        assert not err
+        out = Path(first["directory"])
+        manifest_path = out / ".manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        old_name = manifest[S_GUIDE]["file"]
+        old_file = out / old_name
+
+        # Los manifiestos de versiones anteriores estaban indexados por nombre de archivo.
+        legacy = {entry["file"]: entry["sha256"] for entry in manifest.values()}
+        manifest_path.write_text(json.dumps(legacy), encoding="utf-8")
+        err, migrated = await call(c, "export_markdown", {"notebook_id": NB})
+        assert not err and migrated["written"] == 0 and migrated["unchanged"] == 2
+        migrated_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assert S_GUIDE in migrated_manifest and old_name == migrated_manifest[S_GUIDE]["file"]
+
+        next(source for source in backend.sources if source.id == S_GUIDE).title = "Guía actualizada"
+        err, renamed = await call(c, "export_markdown", {"notebook_id": NB})
+        assert not err and renamed["removed"] == 1
+        assert not old_file.exists()
+        assert (out / "guia-actualizada__src-guid.md").is_file()
 
 
 async def test_export_solo_borra_lo_propio_y_conserva_lo_no_descargado(make_server, backend):

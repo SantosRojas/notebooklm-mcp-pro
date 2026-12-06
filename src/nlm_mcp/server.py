@@ -36,7 +36,7 @@ from pydantic import Field
 
 from . import __version__, bm25, mdtools
 from .answerfmt import split_suggestions
-from .backend import REPORT_FORMATS, Backend, NotebookLMBackend
+from .backend import ARTIFACT_READ_FORMATS, REPORT_FORMATS, Backend, NotebookLMBackend
 from .cache import _atomic_write, _private_mkdir
 from .config import Settings
 from .errors import describe, guard, guard_resource, is_artifact_not_ready
@@ -100,6 +100,7 @@ _MAX_NOTE = 100_000
 # Límite de `add_source_base64`: el base64 viaja por JSON-RPC, así que el techo es del
 # proceso, no de NotebookLM (que admite más). 50 MB decodificados ≈ 67 MB de base64.
 _MAX_SOURCE_BYTES = 50 * 1024 * 1024
+_REGEX_SCAN_BUDGET_SECONDS = 5.0
 
 # Carpeta efímera donde `add_source_base64` materializa los bytes antes de subirlos.
 _TRANSFER_DIR = ".nlm-transfer"
@@ -452,9 +453,8 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             return [{"notebook_id": validate_id(notebook_id, "notebook_id"), "title": ""}]
         tope = clamp(max_notebooks, 1, 50)
         if notebook_ids:
-            return [
-                {"notebook_id": validate_id(nb, "notebook_id"), "title": ""} for nb in notebook_ids[:tope]
-            ]
+            ids = list(dict.fromkeys(validate_id(nb, "notebook_id") for nb in notebook_ids))
+            return [{"notebook_id": nb, "title": ""} for nb in ids[:tope]]
         infos = await state.run(backend.list_notebooks())
         return [{"notebook_id": n.id, "title": n.title} for n in infos[:tope]]
 
@@ -469,8 +469,9 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         targets: list[dict[str, Any]],
         source_ids: list[str] | None,
         auto_sync: bool,
-        scan: Callable[[str, list[Any]], tuple[list[dict[str, Any]], int]],
+        scan: Callable[[str, list[Any], float | None], tuple[list[dict[str, Any]], int]],
         tool: str,
+        scan_timeout: float | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Recorre las notebooks en paralelo aislando los fallos de cada una.
 
@@ -482,6 +483,7 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         sin_listar: list[str] = []
         download_errors: list[dict[str, str]] = []
         notebook_errors: list[dict[str, str]] = []
+        timed_out_notebooks: list[str] = []
 
         async def one(target: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
             nonlocal downloaded, sources_searched, sources_ready
@@ -492,7 +494,10 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
                 sources_ready += len(ready)
                 sin_listar.extend(no_listas)
                 download_errors.extend({"notebook_id": nb, **e} for e in errors)
-                filas, searched = await asyncio.to_thread(scan, nb, ready)
+                deadline = time.monotonic() + scan_timeout if scan_timeout is not None else None
+                filas, searched = await asyncio.to_thread(scan, nb, ready, deadline)
+                if deadline is not None and time.monotonic() > deadline:
+                    timed_out_notebooks.append(nb)
                 sources_searched += searched
                 return [
                     {"notebook_id": nb, "notebook_title": target["title"] or None, **fila} for fila in filas
@@ -518,6 +523,8 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             "download_errors": download_errors,
             "notebook_errors": notebook_errors,
         }
+        if timed_out_notebooks:
+            metricas["timed_out_notebooks"] = timed_out_notebooks
         return [fila for filas, _ok in por_notebook for fila in filas], metricas
 
     @mcp.tool(annotations=_LOCAL_WRITE)
@@ -555,7 +562,7 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         tope = clamp(limit, 1, 50)
         targets = await _targets(notebook_id, notebook_ids, max_notebooks)
 
-        def scan(nb: str, ready: list[Any]) -> tuple[list[dict[str, Any]], int]:
+        def scan(nb: str, ready: list[Any], _deadline: float | None) -> tuple[list[dict[str, Any]], int]:
             index, searched = state.bm25_for(nb, ready)
             return index.search(q, tope), searched
 
@@ -605,11 +612,9 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         _scope_ids(source_ids, notebook_id)
         targets = await _targets(notebook_id, notebook_ids, max_notebooks)
         budget, ctx = clamp(max_matches, 1, 200), clamp(context_lines, 0, 10)
-        # Con regex propia se presupuesta el escaneo para que un patrón patológico no cuelgue la tool.
-        deadline = (time.monotonic() + 5.0) if not literal else None
-        flags = {"timed_out": False}
 
-        def scan(nb: str, ready: list[Any]) -> tuple[list[dict[str, Any]], int]:
+        # Con regex propia se presupuesta el escaneo para que un patrón patológico no cuelgue la tool.
+        def scan(nb: str, ready: list[Any], deadline: float | None) -> tuple[list[dict[str, Any]], int]:
             encontrados: list[dict[str, Any]] = []
             for s in ready:
                 if len(encontrados) > budget:  # esta notebook ya aportó de sobra
@@ -621,19 +626,26 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
                 found = mdtools.grep(
                     item.content, regex, ctx, max(1, budget + 1 - len(encontrados)), deadline
                 )
-                if deadline is not None and time.monotonic() > deadline:
-                    flags["timed_out"] = True
                 encontrados.extend({"source_id": s.id, "source_title": s.title, **m} for m in found)
             return encontrados, len(ready)
 
-        encontrados, metricas = await _sweep(targets, source_ids, auto_sync, scan, tool="grep")
+        encontrados, metricas = await _sweep(
+            targets,
+            source_ids,
+            auto_sync,
+            scan,
+            tool="grep",
+            scan_timeout=_REGEX_SCAN_BUDGET_SECONDS if not literal else None,
+        )
+        timed_out_notebooks = metricas.get("timed_out_notebooks", [])
         return {
             "pattern": raw,
             "literal": literal,
             **metricas,
             "count": min(len(encontrados), budget),
             "truncated": len(encontrados) > budget,
-            "timed_out": flags["timed_out"] or None,
+            "timed_out": bool(timed_out_notebooks) or None,
+            "timed_out_notebooks": timed_out_notebooks,
             "matches": encontrados[:budget],
             "untrusted_content": True,
         }
@@ -731,6 +743,52 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         items = await state.run(backend.list_artifacts(nb))
         return {"count": len(items), "artifacts": [a.to_dict() for a in items]}
 
+    @mcp.tool(annotations=_READ)
+    @guard
+    async def read_artifact(
+        notebook_id: NotebookId,
+        artifact_id: Annotated[
+            str, Field(description="ID del artefacto (obtenlo con list_artifacts).")
+        ],
+        offset: Annotated[int, Field(description="Posición (caracteres) desde la que leer.")] = 0,
+        max_chars: Annotated[
+            int | None, Field(description="Tamaño de página. Por defecto y máximo: NLM_MAX_CHARS.")
+        ] = None,
+    ) -> dict[str, Any]:
+        """Lee artefactos de Studio con representación textual: informes, cuestionarios, tarjetas, mapas y tablas."""
+        nb, aid = validate_id(notebook_id, "notebook_id"), validate_id(artifact_id, "artifact_id")
+        items = await state.run(backend.list_artifacts(nb))
+        artifact = next((item for item in items if item.id == aid), None)
+        if artifact is None:
+            raise UserError("El artefacto no existe en este notebook (consúltalo con list_artifacts).")
+        output_format = ARTIFACT_READ_FORMATS.get(artifact.type.casefold())
+        if output_format is None:
+            raise UserError(
+                f"El artefacto {aid} es de tipo «{artifact.type}» y no tiene una representación textual "
+                "compatible con read_artifact. Se admiten report, quiz, flashcards, mind_map y data_table; "
+                "audio, vídeo, imágenes y presentaciones son binarios."
+            )
+        try:
+            text = await state.run(
+                backend.read_artifact(nb, aid, artifact.type),
+                timeout_factor=2,
+            )
+        except Exception as exc:  # noqa: BLE001 - solo se traduce el estado conocido de artefacto
+            if not is_artifact_not_ready(exc):
+                raise
+            raise UserError(
+                f"El artefacto {aid} (tipo «{artifact.type}») todavía no está disponible. "
+                "Reintenta cuando termine la generación."
+            ) from None
+        return {
+            "artifact_id": aid,
+            "title": artifact.title,
+            "type": artifact.type,
+            "format": output_format,
+            **mdtools.paginate(text, offset, _page_size(settings, max_chars)),
+            "untrusted_content": True,
+        }
+
     async def _artifact_type(nb: str, aid: str) -> str | None:
         """Tipo del artefacto, para explicar por qué `read_report` no pudo leerlo."""
         try:
@@ -817,7 +875,8 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
                         "Aún sin terminar: vuelve a llamar con wait_seconds o consúltalo más tarde."
                     )
                 return salida
-            await asyncio.sleep(clamp(poll_interval_seconds, 1, 10))
+            remaining = max(0.0, deadline - time.monotonic())
+            await asyncio.sleep(min(clamp(poll_interval_seconds, 1, 10), remaining))
 
     @mcp.tool(annotations=_READ)
     @guard
@@ -864,10 +923,7 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", nb):
                 continue
             ids = state.cache.cached_ids(nb)
-            chars = sum(
-                len(item.content) if (item := state.cache.get(nb, sid, allow_stale=True)) else 0
-                for sid in ids
-            )
+            chars = sum(count for sid in ids if (count := state.cache.char_count(nb, sid)) is not None)
             ages: list[float] = []
             for sid in ids:
                 age = state.cache.age_seconds(nb, sid)
@@ -912,7 +968,7 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         lista el resto en `not_cached`."""
         if notebook_id is None:
             _scope_ids(source_ids, notebook_id)
-            return _cache_overview()
+            return await asyncio.to_thread(_cache_overview)
         nb = validate_id(notebook_id, "notebook_id")
         ready, synced, download_errors, not_ready = await _ready_sources(nb, source_ids, auto_sync)
         tope = clamp(terms, 1, 30)
@@ -1031,15 +1087,35 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
 
         report = await state.sync(nb, force=force)
         manifest_path = out_dir / ".manifest.json"
-        previos: dict[str, str] = {}
+        previos: dict[str, dict[str, str]] = {}
+        legacy: dict[str, str] = {}
         # El manifiesto es el registro de lo que escribió esta herramienta: manda tanto para
         # decidir qué reescribir como para saber qué archivos son nuestros (y solo esos se borran).
         if manifest_path.is_file():
             try:
-                previos = json.loads(manifest_path.read_text(encoding="utf-8"))
+                stored = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(stored, dict):
+                    for key, value in stored.items():
+                        if not isinstance(key, str):
+                            continue
+                        if (
+                            isinstance(value, dict)
+                            and isinstance(value.get("file"), str)
+                            and isinstance(value.get("sha256"), str)
+                        ):
+                            previos[key] = {"file": value["file"], "sha256": value["sha256"]}
+                        elif isinstance(value, str):
+                            prefix = _export_prefix(key)
+                            matches = [sid for sid in infos if prefix and sid.startswith(prefix)]
+                            if len(matches) == 1:
+                                previos[matches[0]] = {"file": key, "sha256": value}
+                            elif prefix is not None:
+                                legacy[key] = value
             except (OSError, ValueError):  # manifiesto corrupto: se reexporta todo
                 previos = {}
-        files, index_lines, digests = [], [f"# Índice del notebook {nb}", ""], {}
+        files: list[dict[str, Any]] = []
+        index_lines = [f"# Índice del notebook {nb}", ""]
+        digests: dict[str, dict[str, str] | str] = {}
         written = unchanged = 0
         for sid in state.cache.cached_ids(nb):
             cached = state.cache.get(nb, sid, allow_stale=True)
@@ -1048,33 +1124,53 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             info = infos[sid]
             name = f"{_slug(info.title)}__{sid[:8]}.md"
             digest = hashlib.sha256(cached.content.encode("utf-8")).hexdigest()
-            if force or previos.get(name) != digest:
+            previous = previos.get(sid)
+            if force or previous is None or previous["file"] != name or previous["sha256"] != digest:
                 _atomic_write(out_dir / name, _front_matter(info, nb, sid, exported_at) + cached.content)
                 written += 1
             else:
                 unchanged += 1
-            digests[name] = digest
+            digests[sid] = {"file": name, "sha256": digest}
             files.append({"source_id": sid, "title": info.title, "file": name, "chars": len(cached.content)})
             index_lines.append(f"- [{info.title}]({name})")
-        # Limpieza acotada al manifiesto: solo se borran .md escritos por esta herramienta cuya
-        # fuente ya no existe en NotebookLM. Los archivos ajenos (la carpeta `directory` la elige
-        # quien llama) y las fuentes que siguen existiendo pero no se pudieron descargar conservan
-        # su última exportación.
+
+        exported_ids = {item["source_id"] for item in files}
+        current_files = {item["source_id"]: item["file"] for item in files}
         removed = 0
-        for name in previos:
-            if name in digests:
+        for sid, previous in previos.items():
+            name = previous["file"]
+            if _export_prefix(name) is None:
                 continue
+            if sid in exported_ids:
+                if current_files[sid] == name:
+                    continue
+                fichero = out_dir / name
+                if fichero.is_file():
+                    fichero.unlink()
+                    removed += 1
+                continue
+            if sid in infos:
+                digests[sid] = previous
+            else:
+                fichero = out_dir / name
+                if fichero.is_file():
+                    fichero.unlink()
+                    removed += 1
+
+        for name, digest in legacy.items():
             prefix = _export_prefix(name)
-            if prefix is None:  # no es un archivo nuestro: no se toca
+            if prefix is None:
                 continue
-            if any(sid[:8] == prefix for sid in infos):  # sigue en NotebookLM: se conserva
-                digests[name] = previos[name]
-                continue
-            fichero = out_dir / name
-            if fichero.is_file():
-                fichero.unlink()
-                removed += 1
-        exportados = {f["source_id"] for f in files}
+            if any(sid.startswith(prefix) for sid in infos):
+                digests[name] = digest
+            else:
+                fichero = out_dir / name
+                if fichero.is_file():
+                    fichero.unlink()
+                    removed += 1
+
+        # Solo se eliminan archivos reconocidos en el manifiesto; los ajenos se conservan.
+        exportados = exported_ids
         not_written = sorted(
             sid for sid, info in infos.items() if info.status == "ready" and sid not in exportados
         )

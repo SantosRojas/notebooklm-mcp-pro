@@ -38,6 +38,15 @@ from .models import (
 
 REPORT_FORMATS = ("briefing_doc", "study_guide", "blog_post", "concept_explanation", "custom")
 
+_ARTIFACT_READERS = {
+    "report": ("download_report", ".md", "markdown", None),
+    "mind_map": ("download_mind_map", ".json", "json", None),
+    "data_table": ("download_data_table", ".csv", "csv", None),
+    "quiz": ("download_quiz", ".json", "json", "json"),
+    "flashcards": ("download_flashcards", ".json", "json", "json"),
+}
+ARTIFACT_READ_FORMATS = {kind: reader[2] for kind, reader in _ARTIFACT_READERS.items()}
+
 
 class Backend(Protocol):
     # ── lectura ──
@@ -59,6 +68,7 @@ class Backend(Protocol):
     async def list_notes(self, notebook_id: str) -> list[NoteInfo]: ...
     async def get_note(self, notebook_id: str, note_id: str) -> NoteInfo: ...
     async def list_artifacts(self, notebook_id: str) -> list[ArtifactInfo]: ...
+    async def read_artifact(self, notebook_id: str, artifact_id: str, artifact_type: str) -> str: ...
     async def read_report(self, notebook_id: str, artifact_id: str) -> str: ...
     async def generation_status(self, notebook_id: str, task_id: str) -> GenerationInfo: ...
     async def get_usage(self) -> UsageInfo: ...
@@ -242,12 +252,16 @@ class NotebookLMBackend:
         async with self._start_lock:
             if self._client is None:
                 from notebooklm import NotebookLMClient  # import diferido: arranque rápido
+                from notebooklm.options import ClientConfig, RetryOptions
 
-                # El timeout por llamada lo impone AppState.run (asyncio.wait_for): no se pasa
-                # a la librería para no depender de sus argumentos de ajuste (obsoletos en 0.8).
+                # El timeout por llamada lo impone AppState.run; los reintentos de la librería
+                # se desactivan para que NLM_RETRIES sea el único nivel de retry.
                 ctx = NotebookLMClient.from_storage(
                     path=self._settings.storage_path,
                     profile=self._settings.profile,
+                    config=ClientConfig(
+                        retry=RetryOptions(rate_limit_max_retries=0, server_error_max_retries=0)
+                    ),
                 )
                 try:
                     self._client = await ctx.__aenter__()
@@ -266,11 +280,10 @@ class NotebookLMBackend:
         return [_notebook(n) for n in await self._read(lambda c: c.notebooks.list())]
 
     async def get_overview(self, notebook_id: str) -> NotebookOverview:
-        c = await self._c()
         nb = _notebook(await self._read(lambda c: c.notebooks.get(notebook_id=notebook_id)))
         summary, topics = "", []
         try:  # el resumen es opcional: no debe tumbar la consulta
-            d = await c.notebooks.get_description(notebook_id=notebook_id)
+            d = await self._read(lambda c: c.notebooks.get_description(notebook_id=notebook_id))
             summary = d.summary or ""
             topics = [getattr(t, "question", None) or str(t) for t in (d.suggested_topics or [])]
         except Exception:
@@ -347,15 +360,26 @@ class NotebookLMBackend:
     async def list_artifacts(self, notebook_id: str) -> list[ArtifactInfo]:
         return [_artifact(a) for a in await self._read(lambda c: c.artifacts.list(notebook_id=notebook_id))]
 
-    async def read_report(self, notebook_id: str, artifact_id: str) -> str:
-        with tempfile.TemporaryDirectory(prefix="nlm-report-") as tmp:
-            out = os.path.join(tmp, "report.md")
+    async def read_artifact(self, notebook_id: str, artifact_id: str, artifact_type: str) -> str:
+        reader = _ARTIFACT_READERS.get(artifact_type.casefold())
+        if reader is None:
+            raise ValueError(f"El artefacto de tipo {artifact_type!r} no tiene formato de texto descargable.")
+        method_name, extension, _format, output_format = reader
+        with tempfile.TemporaryDirectory(prefix="nlm-artifact-") as tmp:
+            out = os.path.join(tmp, f"artifact{extension}")
+            kwargs = {"output_format": output_format} if output_format else {}
             written = await self._read(
-                lambda c: c.artifacts.download_report(
-                    notebook_id=notebook_id, output_path=out, artifact_id=artifact_id
+                lambda c: getattr(c.artifacts, method_name)(
+                    notebook_id=notebook_id,
+                    output_path=out,
+                    artifact_id=artifact_id,
+                    **kwargs,
                 )
             )
             return Path(written or out).read_text(encoding="utf-8", errors="replace")
+
+    async def read_report(self, notebook_id: str, artifact_id: str) -> str:
+        return await self.read_artifact(notebook_id, artifact_id, "report")
 
     async def generation_status(self, notebook_id: str, task_id: str) -> GenerationInfo:
         return _generation(
