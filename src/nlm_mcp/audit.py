@@ -10,18 +10,85 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 log = logging.getLogger("nlm_mcp.audit")
 _REDACT = {"content", "text", "instructions"}
 _DEFAULT_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB
+# Serializa los hilos del mismo proceso; el lock del sistema cubre a los demás procesos.
+_THREAD_LOCK = threading.Lock()
+
+
+def _acquire(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        if os.fstat(fd).st_size == 0:
+            os.write(fd, b"\0")  # msvcrt no bloquea más allá del final del archivo
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+    else:
+        import fcntl
+
+        _fcntl: Any = fcntl  # typeshed en Windows no declara flock/LOCK_EX
+        _fcntl.flock(fd, _fcntl.LOCK_EX)
+
+
+def _release(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        _fcntl: Any = fcntl  # typeshed en Windows no declara flock/LOCK_UN
+        _fcntl.flock(fd, _fcntl.LOCK_UN)
+
+
+@contextmanager
+def _locked(path: Path) -> Iterator[None]:
+    """Lock exclusivo sobre un archivo aparte: el log rota (se renombra) mientras está tomado."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _THREAD_LOCK:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            _acquire(fd)
+            try:
+                yield
+            finally:
+                _release(fd)
+        finally:
+            os.close(fd)
+
+
+def sanitize_url(url: str) -> str:
+    """URL sin credenciales, query ni fragmento: la auditoría no debe guardar tokens."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        try:
+            port = parts.port
+        except ValueError:  # puerto no numérico: se omite en vez de romper la auditoría
+            port = None
+        if port:
+            host = f"{host}:{port}"
+        return f"{parts.scheme}://{host}{parts.path}"
+    except ValueError:
+        return url.split("?", 1)[0].split("#", 1)[0]
 
 
 class AuditLog:
     def __init__(self, path: Path, max_bytes: int = _DEFAULT_MAX_BYTES) -> None:
         self.path = Path(path)
+        self.lock_path = Path(str(self.path) + ".lock")
         self.max_bytes = max(65536, int(max_bytes))  # con menos de 64 KiB la rotación no tiene sentido
 
     def _rotate_if_needed(self) -> None:
@@ -40,13 +107,17 @@ class AuditLog:
         for key, value in fields.items():
             if key in _REDACT and isinstance(value, str):
                 entry[key] = {"len": len(value), "sha256": hashlib.sha256(value.encode()).hexdigest()[:12]}
+            elif key == "url" and isinstance(value, str):
+                entry[key] = sanitize_url(value)
             else:
                 entry[key] = value
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self._rotate_if_needed()
-            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            with os.fdopen(fd, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+            # El lock cubre comprobar tamaño, rotar y escribir: dos procesos no pueden
+            # rotar a la vez ni perder la entrada del otro entre el rename y el append.
+            with _locked(self.lock_path):
+                self._rotate_if_needed()
+                fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
         except Exception:  # noqa: BLE001 - auditar nunca debe romper la herramienta
             log.warning("No se pudo escribir el registro de auditoría en %s", self.path)

@@ -9,6 +9,7 @@ from pathlib import Path
 
 MODES = ("readonly", "readwrite")
 _TRUE = {"1", "true", "yes", "on", "si", "sí"}
+_FALSE = {"0", "false", "no", "off", "n"}
 
 
 def _get(env: Mapping[str, str], name: str) -> str | None:
@@ -21,7 +22,27 @@ def _get(env: Mapping[str, str], name: str) -> str | None:
 
 def _bool(env: Mapping[str, str], name: str, default: bool = False) -> bool:
     value = _get(env, name)
-    return default if value is None else value.lower() in _TRUE
+    if value is None:
+        return default
+    lowered = value.lower()
+    if lowered in _TRUE:
+        return True
+    if lowered in _FALSE:
+        return False
+    raise ValueError(f"{name} debe ser booleano (1/0, true/false, yes/no, on/off), recibido: {value!r}")
+
+
+def _float(env: Mapping[str, str], name: str, default: float, minimum: float = 0.0) -> float:
+    value = _get(env, name)
+    if value is None:
+        return default
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} debe ser un número, recibido: {value!r}") from exc
+    if parsed < minimum:
+        raise ValueError(f"{name} debe ser >= {minimum}, recibido: {parsed}")
+    return parsed
 
 
 def _int(env: Mapping[str, str], name: str, default: int, minimum: int = 1) -> int:
@@ -51,10 +72,14 @@ class Settings:
     allow_destructive: bool
     storage_path: str | None
     profile: str | None
+    workspace: Path
+    allowed_dirs: tuple[Path, ...]
+    allow_outside_workspace: bool
+    expose_paths: bool
+    export_root: Path
     cache_dir: Path
     cache_ttl: int
     max_chars: int
-    upload_dirs: tuple[Path, ...]
     max_concurrency: int
     timeout: float
     audit_log: Path
@@ -74,6 +99,20 @@ class Settings:
         # Lo destructivo exige explícitamente modo escritura: nunca se activa solo.
         return self.writable and self.allow_destructive
 
+    @property
+    def path_roots(self) -> tuple[Path, ...]:
+        """Raíces donde el agente puede leer/escribir sin habilitar el escape global.
+
+        El workspace es siempre la raíz principal; ``NLM_ALLOWED_DIRS`` añade raíces
+        extra (por ejemplo, un monorepo). ``dict.fromkeys`` deduplica conservando el orden.
+        """
+        return tuple(dict.fromkeys((self.workspace, *self.allowed_dirs)))
+
+    @property
+    def export_roots(self) -> tuple[Path, ...]:
+        """Raíces válidas para exportar: las de trabajo más ``NLM_EXPORT_ROOT``."""
+        return tuple(dict.fromkeys((*self.path_roots, self.export_root)))
+
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
         env = os.environ if env is None else env
@@ -82,10 +121,29 @@ class Settings:
         if mode not in MODES:
             raise ValueError(f"NLM_MCP_MODE debe ser uno de {MODES}, recibido: {mode!r}")
 
-        cache_dir = Path(_get(env, "NLM_CACHE_DIR") or _default_cache_dir()).expanduser()
+        workspace = Path(_get(env, "NLM_WORKSPACE") or Path.cwd()).expanduser()
+        if not workspace.is_dir():
+            raise ValueError(f"NLM_WORKSPACE no es una carpeta existente: {workspace}")
+        workspace = workspace.resolve()
 
-        raw_dirs = _get(env, "NLM_UPLOAD_DIRS") or ""
-        upload_dirs = tuple(Path(p).expanduser().resolve() for p in raw_dirs.split(os.pathsep) if p.strip())
+        # NLM_ALLOWED_DIRS es el nombre nuevo; NLM_UPLOAD_DIRS se mantiene como alias
+        # para no romper configuraciones existentes. Ninguno es obligatorio: por defecto
+        # el workspace entero ya está permitido.
+        raw_dirs = _get(env, "NLM_ALLOWED_DIRS") or _get(env, "NLM_UPLOAD_DIRS") or ""
+        allowed_dirs = tuple(Path(p).expanduser().resolve() for p in raw_dirs.split(os.pathsep) if p.strip())
+        for extra in allowed_dirs:
+            if not extra.is_dir():
+                raise ValueError(f"NLM_ALLOWED_DIRS contiene una ruta que no es carpeta: {extra}")
+
+        raw_export = _get(env, "NLM_EXPORT_ROOT")
+        export_root = Path(raw_export).expanduser() if raw_export else workspace / ".notebooklm" / "exports"
+        if not export_root.is_absolute():
+            export_root = workspace / export_root
+        export_root = export_root.resolve()
+        if export_root == workspace or export_root in workspace.parents:
+            raise ValueError("NLM_EXPORT_ROOT no puede ser el workspace ni un directorio padre")
+
+        cache_dir = Path(_get(env, "NLM_CACHE_DIR") or _default_cache_dir()).expanduser()
 
         audit = Path(_get(env, "NLM_AUDIT_LOG") or cache_dir / "audit.jsonl").expanduser()
 
@@ -98,12 +156,16 @@ class Settings:
             allow_destructive=_bool(env, "NLM_MCP_ALLOW_DESTRUCTIVE"),
             storage_path=_get(env, "NLM_STORAGE_PATH"),
             profile=_get(env, "NLM_PROFILE"),
+            workspace=workspace,
+            allowed_dirs=allowed_dirs,
+            allow_outside_workspace=_bool(env, "NLM_MCP_ALLOW_OUTSIDE_WORKSPACE"),
+            expose_paths=_bool(env, "NLM_MCP_EXPOSE_PATHS"),
+            export_root=export_root,
             cache_dir=cache_dir,
             cache_ttl=_int(env, "NLM_CACHE_TTL_SECONDS", 3600, minimum=0),
             max_chars=_int(env, "NLM_MAX_CHARS", 20000, minimum=1000),
-            upload_dirs=upload_dirs,
             max_concurrency=_int(env, "NLM_MAX_CONCURRENCY", 4),
-            timeout=float(_int(env, "NLM_TIMEOUT_SECONDS", 60)),
+            timeout=_float(env, "NLM_TIMEOUT_SECONDS", 60.0, minimum=0.1),
             audit_log=audit,
             audit_max_bytes=_int(env, "NLM_AUDIT_MAX_BYTES", 10 * 1024 * 1024, minimum=65536),
             log_level=log_level,

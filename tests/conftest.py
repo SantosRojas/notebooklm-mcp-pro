@@ -197,6 +197,8 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
         "NLM_CACHE_DIR": str(tmp_path / "cache"),
         "NLM_AUDIT_LOG": str(tmp_path / "audit.jsonl"),
         "NLM_MAX_CHARS": "1000",
+        # El workspace es el proyecto donde se invoca el MCP. En tests, tmp_path.
+        "NLM_WORKSPACE": str(tmp_path),
     }
     env.update({k: str(v) for k, v in overrides.items()})
     return Settings.from_env(env)

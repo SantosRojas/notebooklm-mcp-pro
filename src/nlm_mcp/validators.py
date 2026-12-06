@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
+
+from .config import Settings
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _MAX_QUERY = 2000
 _MAX_REGEX = 300
+_MAX_PATH = 4096
 
 
 class UserError(Exception):
@@ -25,7 +29,8 @@ def validate_id(value: str, label: str = "id") -> str:
 def validate_ids(values: list[str] | None, label: str = "source_id") -> list[str] | None:
     if not values:
         return None
-    return [validate_id(v, label) for v in values]
+    # Deduplica conservando el orden: repetir un ID no debe descargar dos veces la fuente.
+    return list(dict.fromkeys(validate_id(v, label) for v in values))
 
 
 def validate_conversation_id(value: str, label: str = "conversation_id") -> str:
@@ -41,7 +46,9 @@ def validate_conversation_id(value: str, label: str = "conversation_id") -> str:
 
 
 def validate_text(value: str, label: str, max_len: int = _MAX_QUERY) -> str:
-    value = (value or "").strip()
+    if not isinstance(value, str):
+        raise UserError(f"{label} debe ser texto.")
+    value = value.strip()
     if not value:
         raise UserError(f"{label} no puede estar vacío.")
     if len(value) > max_len:
@@ -49,10 +56,11 @@ def validate_text(value: str, label: str, max_len: int = _MAX_QUERY) -> str:
     return value
 
 
-def validate_regex(pattern: str) -> re.Pattern[str]:
+def validate_regex(pattern: str, *, case_sensitive: bool = False) -> re.Pattern[str]:
     pattern = validate_text(pattern, "pattern", _MAX_REGEX)
+    flags = re.MULTILINE if case_sensitive else re.IGNORECASE | re.MULTILINE
     try:
-        return re.compile(pattern, re.IGNORECASE | re.MULTILINE)
+        return re.compile(pattern, flags)
     except re.error as exc:
         raise UserError(f"Expresión regular inválida: {exc}") from exc
 
@@ -61,29 +69,68 @@ def clamp(value: int, low: int, high: int) -> int:
     return max(low, min(high, int(value)))
 
 
-def require_upload_dirs(allowed_dirs: tuple[Path, ...]) -> tuple[Path, ...]:
-    """Garantiza que la subida de archivos está habilitada; si no, el error explica el remedio.
+def _is_within(path: Path, roots: Sequence[Path]) -> bool:
+    return any(path == root or root in path.parents for root in roots)
 
-    Compartido por las dos vías de subida (`add_source_file` y `add_source_base64`) para que
-    la advertencia sea idéntica y esté escrita en un solo sitio.
+
+def resolve_workspace_path(
+    raw: str,
+    *,
+    workspace: Path,
+    roots: Sequence[Path] | None = None,
+    allow_outside: bool = False,
+    must_exist: bool = True,
+) -> Path:
+    """Resuelve una ruta relativa al workspace y comprueba que no se escape.
+
+    Por defecto, el workspace es el directorio del proyecto donde se invoca el MCP.
+    Las rutas relativas se interpretan desde ahí y las absolutas se aceptan si están
+    dentro de alguna de las raíces permitidas. ``NLM_MCP_ALLOW_OUTSIDE_WORKSPACE=1``
+    desactiva la comprobación para quien necesite trabajar fuera del proyecto.
     """
-    if not allowed_dirs:
-        raise UserError(
-            "La subida de archivos está deshabilitada. Define NLM_UPLOAD_DIRS con las "
-            "carpetas permitidas para habilitarla."
-        )
-    return allowed_dirs
-
-
-def resolve_upload_path(raw: str, allowed_dirs: tuple[Path, ...]) -> Path:
-    """Devuelve una ruta existente dentro de las carpetas permitidas (sin symlinks que escapen)."""
-    require_upload_dirs(allowed_dirs)
+    if not isinstance(raw, str) or not raw.strip():
+        raise UserError("La ruta no puede estar vacía.")
+    if len(raw) > _MAX_PATH:
+        raise UserError(f"La ruta excede {_MAX_PATH} caracteres.")
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = workspace / path
     try:
-        path = Path(raw).expanduser().resolve(strict=True)
-    except (FileNotFoundError, RuntimeError) as exc:
-        raise UserError("El archivo no existe.") from exc
+        path = path.resolve(strict=must_exist)
+    except (OSError, RuntimeError) as exc:
+        raise UserError("El archivo o la carpeta no existe.") from exc
+    allowed = tuple(roots) if roots is not None else (workspace,)
+    if not allow_outside and not _is_within(path, allowed):
+        raise UserError(
+            f"La ruta está fuera del workspace ({workspace}). "
+            "Usa una ruta dentro del proyecto o define NLM_MCP_ALLOW_OUTSIDE_WORKSPACE=1."
+        )
+    return path
+
+
+def resolve_upload_path(raw: str, settings: Settings) -> Path:
+    """Devuelve un archivo existente dentro del workspace (o raíces permitidas)."""
+    path = resolve_workspace_path(
+        raw,
+        workspace=settings.workspace,
+        roots=settings.path_roots,
+        allow_outside=settings.allow_outside_workspace,
+        must_exist=True,
+    )
     if not path.is_file():
         raise UserError("La ruta no es un archivo.")
-    if not any(path == d or d in path.parents for d in allowed_dirs):
-        raise UserError("El archivo está fuera de las carpetas permitidas (NLM_UPLOAD_DIRS).")
+    return path
+
+
+def resolve_export_dir(raw: str, settings: Settings) -> Path:
+    """Devuelve la carpeta destino de una exportación, dentro del workspace."""
+    path = resolve_workspace_path(
+        raw,
+        workspace=settings.workspace,
+        roots=settings.export_roots,
+        allow_outside=settings.allow_outside_workspace,
+        must_exist=False,
+    )
+    if path.exists() and not path.is_dir():
+        raise UserError("`directory` apunta a un archivo, no a una carpeta.")
     return path

@@ -10,7 +10,6 @@ from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
 from mcp.server.mcpserver.exceptions import ToolError
-from notebooklm import exceptions as nx
 
 from .validators import UserError
 
@@ -30,6 +29,9 @@ class ArtifactSizeLimitError(Exception):
 
 
 def _is(exc: BaseException, *names: str) -> bool:
+    # Import perezoso: `--help` y la validación de configuración no deben cargar la API no oficial.
+    from notebooklm import exceptions as nx
+
     classes = tuple(getattr(nx, n) for n in names if hasattr(nx, n))
     return bool(classes) and isinstance(exc, classes)
 

@@ -388,7 +388,9 @@ class NotebookLMBackend:
     ) -> ArtifactContent:
         reader = _ARTIFACT_READERS.get(artifact_type.casefold())
         if reader is None:
-            raise ValueError(f"El artefacto de tipo {artifact_type!r} no tiene una representación descargable.")
+            raise ValueError(
+                f"El artefacto de tipo {artifact_type!r} no tiene una representación descargable."
+            )
         with tempfile.TemporaryDirectory(prefix="nlm-artifact-") as tmp:
             out = os.path.join(tmp, f"artifact{reader.extension}")
             kwargs = {"output_format": reader.output_format} if reader.output_format else {}
@@ -401,10 +403,11 @@ class NotebookLMBackend:
                 )
             )
             path = Path(written or out)
-            size_bytes = path.stat().st_size
+            size_bytes = await asyncio.to_thread(lambda: path.stat().st_size)
             if reader.binary and max_bytes is not None and size_bytes > max_bytes:
                 raise ArtifactSizeLimitError(size_bytes, max_bytes)
-            return ArtifactContent(path.read_bytes(), reader.format, reader.mime_type)
+            data = await asyncio.to_thread(path.read_bytes)
+            return ArtifactContent(data, reader.format, reader.mime_type)
 
     async def read_report(self, notebook_id: str, artifact_id: str) -> str:
         artifact = await self.read_artifact(notebook_id, artifact_id, "report")

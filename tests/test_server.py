@@ -94,6 +94,8 @@ async def test_annotations_flag_destructive_tools(make_server):
     assert tools["list_notebooks"].annotations.read_only_hint is True
     assert tools["delete_source"].annotations.destructive_hint is True
     assert tools["create_notebook"].annotations.read_only_hint is False
+    # clear_cache borra caché y exportaciones locales: debe anunciarse como destructivo
+    assert tools["clear_cache"].annotations.destructive_hint is True
 
 
 # ── contrato de entrada: argumentos desconocidos ──
@@ -231,6 +233,11 @@ async def test_grep_literal_vs_regex(make_server):
         assert rx["count"] == 1 and rx["matches"][0]["source_id"] == S_GUIDE
         err, msg = await call(c, "grep", {"notebook_id": NB, "pattern": "(", "literal": False})
         assert err and "regular inválida" in msg
+        # por defecto no distingue mayúsculas; case_sensitive lo activa
+        _, insensible = await call(c, "grep", {"notebook_id": NB, "pattern": "FACTURA"})
+        assert insensible["count"] >= 1 and insensible["case_sensitive"] is False
+        _, sensible = await call(c, "grep", {"notebook_id": NB, "pattern": "FACTURA", "case_sensitive": True})
+        assert sensible["count"] == 0 and sensible["case_sensitive"] is True
 
 
 async def test_grep_regex_cold_cache_budget_starts_after_download(make_server, backend, monkeypatch):
@@ -279,7 +286,7 @@ async def test_export_markdown_files(make_server, tmp_path):
     async with Client(server) as c:
         _, r = await call(c, "export_markdown", {"notebook_id": NB})
         assert r["mode"] == "notebook" and r["files_count"] == 2 and r["written"] == 2
-        out = tmp_path / "cache" / "exports" / NB
+        out = tmp_path / ".notebooklm" / "exports" / NB
         files = sorted(p.name for p in out.glob("*.md"))
         assert "INDEX.md" in files and any(f.startswith("guia-de-facturacion__src-guid") for f in files)
         guide = next(p for p in out.glob("guia-*.md")).read_text(encoding="utf-8")
@@ -291,11 +298,11 @@ async def test_export_markdown_files(make_server, tmp_path):
 async def test_notes_artifacts_report(make_server):
     async with Client(make_server()[0]) as c:
         _, n = await call(c, "list_notes", {"notebook_id": NB})
-        assert n["notes"][0]["preview"] == "contenido de la nota"
+        assert n["notes"][0]["preview"] == "contenido de la nota" and n["untrusted_content"] is True
         _, n = await call(c, "read_note", {"notebook_id": NB, "note_id": "note-1"})
         assert n["content"] == "contenido de la nota"
         _, a = await call(c, "list_artifacts", {"notebook_id": NB})
-        assert a["artifacts"][0]["type"] == "report"
+        assert a["artifacts"][0]["type"] == "report" and a["untrusted_content"] is True
         _, rp = await call(c, "read_report", {"notebook_id": NB, "artifact_id": "art-1"})
         assert rp["content"].startswith("# Informe")
         _, g = await call(c, "get_generation_status", {"notebook_id": NB, "task_id": "task-1"})
@@ -337,7 +344,9 @@ async def test_read_artifact_returns_multimedia_blocks(
     assert result.structured_content["mime_type"] == mime_type
     assert result.structured_content["size_bytes"] == len(b"sample-media")
     attachment = result.content[-1]
-    assert isinstance(attachment, {"audio": AudioContent, "image": ImageContent, "resource": EmbeddedResource}[block_type])
+    assert isinstance(
+        attachment, {"audio": AudioContent, "image": ImageContent, "resource": EmbeddedResource}[block_type]
+    )
     encoded = base64.b64encode(b"sample-media").decode("ascii")
     if isinstance(attachment, (AudioContent, ImageContent)):
         assert attachment.data == encoded
@@ -373,7 +382,9 @@ async def test_read_artifact_translates_not_ready_but_preserves_network_errors(m
 
     backend.report_error = nx.NetworkError("sin red")
     async with Client(make_server()[0]) as c:
-        network_error, message = await call(c, "read_artifact", {"notebook_id": NB, "artifact_id": "art-pending"})
+        network_error, message = await call(
+            c, "read_artifact", {"notebook_id": NB, "artifact_id": "art-pending"}
+        )
     assert network_error and "Error de red" in message and "no está disponible" not in message
 
 
@@ -453,6 +464,9 @@ async def test_health_ok(make_server):
     async with Client(make_server()[0]) as c:
         _, h = await call(c, "health_check")
     assert h["auth"] == "ok" and h["mode"] == "readonly" and h["file_upload_enabled"] is False
+    assert "readwrite" in h["file_upload_hint"]
+    # Por defecto no se filtran rutas absolutas del servidor.
+    assert "workspace" not in h and "cache_dir" not in h and "path" not in h.get("session", {})
 
 
 # ── escritura ──
@@ -464,13 +478,19 @@ async def test_write_tools_and_audit_never_log_content(make_server, backend, tmp
         assert nb["id"] == "nb-new"
         _, s = await call(c, "add_source_text", {"notebook_id": NB, "title": "T", "content": secret})
         assert s["id"] == "src-new"
-        _, u = await call(c, "add_source_url", {"notebook_id": NB, "url": "https://example.com/x"})
+        _, u = await call(
+            c,
+            "add_source_url",
+            {"notebook_id": NB, "url": "https://user:pass@example.com/x?token=SECRETO#frag"},
+        )
         assert u["type"] == "web_page"
         _, n = await call(c, "create_note", {"notebook_id": NB, "title": "N", "content": "c"})
         await call(c, "update_note", {"notebook_id": NB, "note_id": n["id"], "title": "N2", "content": "c2"})
         await call(c, "rename_source", {"notebook_id": NB, "source_id": S_GUIDE, "title": "Nuevo título"})
     audit = (tmp_path / "audit.jsonl").read_text(encoding="utf-8")
     assert "CONFIDENCIAL" not in audit and "sha256" in audit
+    assert "SECRETO" not in audit and "user:pass" not in audit
+    assert "https://example.com/x" in audit
     assert len(audit.strip().splitlines()) == 6
     assert ("add_text", "T") in backend.calls
 
@@ -484,28 +504,33 @@ async def test_add_url_rejects_non_http(make_server, backend, url):
     assert err and not any(x[0] == "add_url" for x in backend.calls)
 
 
-async def test_add_file_allowlist(make_server, backend, tmp_path):
+async def test_add_file_respeta_el_workspace(make_server, backend, tmp_path):
     ok_dir = tmp_path / "docs"
     ok_dir.mkdir()
-    good, bad = ok_dir / "a.pdf", tmp_path / "otro.pdf"
-    good.write_text("x"), bad.write_text("x")
-    async with Client(make_server(NLM_MCP_MODE="readwrite")[0]) as c:  # sin NLM_UPLOAD_DIRS
-        err, msg = await call(c, "add_source_file", {"notebook_id": NB, "path": str(good)})
-        assert err and "deshabilitada" in msg
-    async with Client(make_server(NLM_MCP_MODE="readwrite", NLM_UPLOAD_DIRS=str(ok_dir))[0]) as c:
+    good = ok_dir / "a.pdf"
+    good.write_text("x")
+    bad = tmp_path.parent / f"{tmp_path.name}-otro.pdf"
+    bad.write_text("x")
+    # El workspace del proyecto es la raíz permitida: no hay carpeta estática que configurar.
+    async with Client(make_server(NLM_MCP_MODE="readwrite")[0]) as c:
         err, _ = await call(c, "add_source_file", {"notebook_id": NB, "path": str(good)})
         assert not err
         err, msg = await call(c, "add_source_file", {"notebook_id": NB, "path": str(bad)})
         assert err and "fuera" in msg
-    assert [x for x in backend.calls if x[0] == "add_file"] == [("add_file", str(good.resolve()))]
+    # escape explícito para trabajar fuera del proyecto
+    async with Client(make_server(NLM_MCP_MODE="readwrite", NLM_MCP_ALLOW_OUTSIDE_WORKSPACE="1")[0]) as c:
+        err, _ = await call(c, "add_source_file", {"notebook_id": NB, "path": str(bad)})
+        assert not err
+    assert [x for x in backend.calls if x[0] == "add_file"] == [
+        ("add_file", str(good.resolve())),
+        ("add_file", str(bad.resolve())),
+    ]
 
 
 async def test_add_source_base64_sin_pasarlo_por_el_contexto(make_server, backend, tmp_path):
     """El flujo real (adjunto de Gmail -> NotebookLM) obligaba a mover 673 KB de base64
-    por el contexto del agente. La tool escribe un temporal en el allowlist, sube y limpia."""
-    ok_dir = tmp_path / "docs"
-    ok_dir.mkdir()
-    server, _ = make_server(NLM_MCP_MODE="readwrite", NLM_UPLOAD_DIRS=str(ok_dir))
+    por el contexto del agente. La tool usa un temporal efímero del sistema y lo limpia."""
+    server, _ = make_server(NLM_MCP_MODE="readwrite")
     async with Client(server) as c:
         err, r = await call(
             c,
@@ -516,8 +541,8 @@ async def test_add_source_base64_sin_pasarlo_por_el_contexto(make_server, backen
         # el nombre pedido manda sobre el de la carpeta efímera (así sobrevive la referencia)
         subidas = [Path(p).name for kind, p in backend.calls if kind == "add_file"]
         assert subidas == ["informe.pdf"]
-        # y no queda nada tras la subida
-        assert list(ok_dir.iterdir()) == []
+        # y el workspace no queda contaminado por temporales
+        assert not (tmp_path / ".nlm-transfer").exists()
         # base64 inválido no llega al backend
         err, msg = await call(
             c, "add_source_base64", {"notebook_id": NB, "filename": "x.pdf", "content_base64": "@@@"}
@@ -528,15 +553,15 @@ async def test_add_source_base64_sin_pasarlo_por_el_contexto(make_server, backen
     assert "add_source_base64" in audit and "JVBERi0xLjc=" not in audit
 
 
-async def test_add_source_base64_exige_subida_habilitada(make_server, backend, tmp_path):
-    server, _ = make_server(NLM_MCP_MODE="readwrite")  # sin NLM_UPLOAD_DIRS
+async def test_add_source_base64_no_exige_carpeta_estatica(make_server):
+    server, _ = make_server(NLM_MCP_MODE="readwrite")
     async with Client(server) as c:
-        err, msg = await call(
+        err, _ = await call(
             c,
             "add_source_base64",
             {"notebook_id": NB, "filename": "a.pdf", "content_base64": "JVBERi0xLjc="},
         )
-    assert err and "deshabilitada" in msg
+    assert not err
 
 
 async def test_add_source_file_avisa_de_poca_densidad_de_texto(make_server, backend, tmp_path):
@@ -552,7 +577,7 @@ async def test_add_source_file_avisa_de_poca_densidad_de_texto(make_server, back
     ok_dir = tmp_path / "docs"
     ok_dir.mkdir()
     (ok_dir / "deck.pdf").write_bytes(b"0" * 505_000)
-    server, _ = make_server(NLM_MCP_MODE="readwrite", NLM_UPLOAD_DIRS=str(ok_dir))
+    server, _ = make_server(NLM_MCP_MODE="readwrite")
     async with Client(server) as c:
         err, r = await call(c, "add_source_file", {"notebook_id": NB, "path": str(ok_dir / "deck.pdf")})
     assert not err
@@ -562,12 +587,16 @@ async def test_add_source_file_avisa_de_poca_densidad_de_texto(make_server, back
     assert density_warning(505_000, None) is None
 
 
-async def test_health_check_explica_como_habilitar_la_subida(make_server):
+async def test_health_check_expone_rutas_solo_si_se_pide(make_server, tmp_path):
     server, _ = make_server(NLM_MCP_MODE="readwrite")
     async with Client(server) as c:
         _, h = await call(c, "health_check")
-    assert h["file_upload_enabled"] is False
-    assert "NLM_UPLOAD_DIRS" in h["file_upload_hint"]
+    assert h["file_upload_enabled"] is True and h["file_upload_hint"] is None
+    server, _ = make_server(NLM_MCP_MODE="readwrite", NLM_MCP_EXPOSE_PATHS="1")
+    async with Client(server) as c:
+        _, h = await call(c, "health_check")
+    assert h["workspace"] == str(tmp_path.resolve())
+    assert h["export_root"] == str((tmp_path / ".notebooklm" / "exports").resolve())
 
 
 async def test_generate_report_validation(make_server, backend):
@@ -635,7 +664,7 @@ async def test_export_single_source_writes_front_matter(make_server, backend, tm
         err, data = await call(c, "export_markdown", {"notebook_id": NB, "source_id": S_GUIDE})
         assert not err and data["mode"] == "source" and data["file"].endswith(".md")
         assert data["chars"] == len(GUIDE_MD)
-        path = tmp_path / "cache" / "exports" / NB / data["file"]
+        path = tmp_path / ".notebooklm" / "exports" / NB / data["file"]
         content = path.read_text(encoding="utf-8")
         assert content.startswith("---\ntitle:") and "source_id:" in content and GUIDE_MD in content
         err, msg = await call(c, "export_markdown", {"notebook_id": NB, "source_id": "no-existe"})
@@ -648,20 +677,27 @@ async def test_export_single_source_writes_front_matter(make_server, backend, tm
 
 async def test_export_markdown_directorio_elegido(make_server, tmp_path):
     async with Client(make_server()[0]) as c:
-        # relativa: cuelga de la carpeta de exportaciones del servidor
+        # relativa: cuelga del workspace del proyecto
         err, rel = await call(c, "export_markdown", {"notebook_id": NB, "directory": "para-agente"})
         assert not err and rel["mode"] == "notebook"
-        destino = tmp_path / "cache" / "exports" / "para-agente"
+        destino = tmp_path / "para-agente"
         assert rel["directory"] == str(destino) and (destino / "INDEX.md").is_file()
-        # absoluta: donde pida el usuario
+        # absoluta: dentro del workspace, donde pida el usuario
         afuera = tmp_path / "afuera"
         err, abs_ = await call(c, "export_markdown", {"notebook_id": NB, "directory": str(afuera)})
         assert not err and abs_["directory"] == str(afuera) and len(list(afuera.glob("*.md"))) == 3
+        # fuera del workspace: rechazado por defecto
+        err, msg = await call(c, "export_markdown", {"notebook_id": NB, "directory": str(tmp_path.parent)})
+        assert err and "fuera" in msg
         # una ruta que es un archivo no se acepta como carpeta
         archivo = tmp_path / "no-soy-carpeta.txt"
         archivo.write_text("x", encoding="utf-8")
         err, msg = await call(c, "export_markdown", {"notebook_id": NB, "directory": str(archivo)})
         assert err and "carpeta" in msg
+        # clear_cache no borra carpetas del proyecto: las conserva y las reporta
+        _, cl = await call(c, "clear_cache", {"notebook_id": NB})
+        assert set(cl["custom_exports_kept"]) == {str(destino), str(afuera)}
+        assert (destino / "INDEX.md").is_file() and (afuera / "INDEX.md").is_file()
 
 
 async def test_rename_notebook_updates_and_audits(make_server):
@@ -807,15 +843,20 @@ async def test_sync_notebook_errors_incluyen_ref_y_no_fuga_rutas(make_server, ba
         assert not err and data["errors"] == [] and data["downloaded"] == 2
 
 
-async def test_clear_cache_purge_all(make_server):
+async def test_clear_cache_purge_all(make_server, tmp_path):
     server, _ = make_server()
     async with Client(server) as c:
         err, data = await call(c, "sync_notebook", {"notebook_id": NB})
         assert not err and data["downloaded"] == 2
         err, stats = await call(c, "source_stats", {})
         assert not err and stats["totals"]["sources"] == 2
+        err, _ = await call(c, "export_markdown", {"notebook_id": NB, "directory": "custom-out"})
+        assert not err
         err, data = await call(c, "clear_cache", {"purge_all": True})
         assert not err and data["purge_all"] is True and data["cleared"] is True
+        # la carpeta personalizada sobrevive al purge y se reporta
+        custom = tmp_path / "custom-out"
+        assert data["custom_exports_kept"] == [str(custom)] and (custom / "INDEX.md").is_file()
         err, stats = await call(c, "source_stats", {})
         assert not err and stats["totals"]["sources"] == 0 and stats["totals"]["notebooks"] == 0
         # llamada sin argumentos: mensaje accionable

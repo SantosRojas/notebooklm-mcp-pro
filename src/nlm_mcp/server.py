@@ -20,6 +20,7 @@ import json
 import logging
 import re
 import shutil
+import tempfile
 import time
 import unicodedata
 import uuid
@@ -54,7 +55,7 @@ from .backend import (
     Backend,
     NotebookLMBackend,
 )
-from .cache import _atomic_write, _private_mkdir
+from .cache import atomic_write, private_mkdir
 from .config import Settings
 from .errors import ArtifactSizeLimitError, describe, guard, guard_resource, is_artifact_not_ready
 from .state import AppState
@@ -63,7 +64,7 @@ from .textdensity import density_warning
 from .validators import (
     UserError,
     clamp,
-    require_upload_dirs,
+    resolve_export_dir,
     resolve_upload_path,
     validate_conversation_id,
     validate_id,
@@ -104,6 +105,9 @@ _READ = ToolAnnotations(
 _LOCAL_WRITE = ToolAnnotations(
     read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True
 )
+_LOCAL_DESTRUCTIVE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True
+)
 _WRITE = ToolAnnotations(
     read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
 )
@@ -119,8 +123,7 @@ _MAX_NOTE = 100_000
 _MAX_SOURCE_BYTES = 50 * 1024 * 1024
 _REGEX_SCAN_BUDGET_SECONDS = 5.0
 
-# Carpeta efímera donde `add_source_base64` materializa los bytes antes de subirlos.
-_TRANSFER_DIR = ".nlm-transfer"
+# Carpeta efímera (sistema) donde `add_source_base64` materializa los bytes antes de subirlos.
 
 # Días tras los cuales se avisa de que la sesión de Google puede estar por caducar.
 # Las cookies de NotebookLM duran ~2 semanas: avisar a los 7 deja margen para reloguear.
@@ -134,9 +137,9 @@ def _front_matter(info: Any, nb: str, sid: str, exported_at: str) -> str:
         f"title: {json.dumps(info.title, ensure_ascii=False)}\n"
         f"source_id: {sid}\n"
         f"notebook_id: {nb}\n"
-        f"type: {info.type}\n"
+        f"type: {json.dumps(info.type)}\n"
         f"url: {json.dumps(info.url)}\n"
-        f"exported_at: {exported_at}\n"
+        f"exported_at: {json.dumps(exported_at)}\n"
         "---\n\n"
     )
 
@@ -167,6 +170,62 @@ def _export_prefix(file_name: str) -> str | None:
     """Prefijo de `source_id` de un .md exportado por este servidor, o None si no lo es."""
     match = _EXPORT_FILE.match(file_name)
     return match.group("prefix") if match else None
+
+
+# Registro de carpetas personalizadas de export_markdown: clear_cache las conserva (son
+# carpetas del proyecto elegidas por el usuario) y las reporta en `custom_exports_kept`.
+_EXPORT_REGISTRY = "export_dirs.json"
+
+
+def _registry_path(state: AppState) -> Path:
+    return state.cache.root.parent / _EXPORT_REGISTRY
+
+
+def _read_export_registry(state: AppState) -> dict[str, list[str]]:
+    try:
+        data = json.loads(_registry_path(state).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        key: [value for value in values if isinstance(value, str)]
+        for key, values in data.items()
+        if isinstance(key, str) and isinstance(values, list)
+    }
+
+
+def _record_export_dir(state: AppState, notebook_id: str, out_dir: Path) -> None:
+    """Recuerda una carpeta personalizada; nunca falla por un detalle de estado local."""
+    try:
+        registry = _read_export_registry(state)
+        dirs = registry.setdefault(notebook_id, [])
+        value = str(out_dir)
+        if value not in dirs:
+            dirs.append(value)
+        target = _registry_path(state)
+        private_mkdir(target.parent)
+        atomic_write(target, json.dumps(registry, ensure_ascii=False))
+    except Exception:  # noqa: BLE001 - el registro es informativo, no rompe la exportación
+        log.warning("No se pudo registrar la carpeta de exportación personalizada")
+
+
+def _pop_export_dirs(state: AppState, notebook_id: str | None) -> list[str]:
+    """Saca del registro las carpetas personalizadas (no las borra) y las devuelve."""
+    target = _registry_path(state)
+    if not target.is_file():
+        return []
+    try:
+        registry = _read_export_registry(state)
+        if notebook_id is None:
+            kept = list(dict.fromkeys(value for values in registry.values() for value in values))
+            registry = {}
+        else:
+            kept = registry.pop(notebook_id, [])
+        atomic_write(target, json.dumps(registry, ensure_ascii=False))
+        return kept
+    except Exception:  # noqa: BLE001 - el registro es informativo
+        return []
 
 
 def _page_size(settings: Settings, requested: int | None) -> int:
@@ -204,18 +263,22 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             "version": __version__,
             "mode": settings.mode,
             "destructive_enabled": settings.destructive_enabled,
-            "file_upload_enabled": bool(settings.upload_dirs),
+            # El workspace del proyecto donde se invoca el MCP es siempre accesible; la subida
+            # de archivos depende de que el modo de escritura esté habilitado.
+            "file_upload_enabled": settings.writable,
             "file_upload_hint": (
                 None
-                if settings.upload_dirs
-                else "Deshabilitada: define NLM_UPLOAD_DIRS con las carpetas permitidas "
-                "(separadas por os.pathsep) en el entorno del servidor MCP y reinicia el cliente."
+                if settings.writable
+                else "Activa NLM_MCP_MODE=readwrite para subir archivos del workspace."
             ),
             "strict_arguments": strict_args,
-            "cache_dir": str(settings.cache_dir),
             "cache_ttl_seconds": settings.cache_ttl,
             "max_chars_per_page": settings.max_chars,
         }
+        if settings.expose_paths:
+            info["workspace"] = str(settings.workspace)
+            info["cache_dir"] = str(settings.cache_dir)
+            info["export_root"] = str(settings.export_root)
         try:
             info["notebooks"] = len(await state.run(backend.list_notebooks()))
             info["auth"] = "ok"
@@ -239,7 +302,6 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             if session.is_file():
                 edad = (time.time() - session.stat().st_mtime) / 86400
                 info["session"] = {
-                    "path": str(session),
                     "age_days": round(edad, 1),
                     "stale": edad >= _SESSION_STALE_DAYS,
                     "note": f"Han pasado más de {_SESSION_STALE_DAYS:g} días: si alguna lectura falla con error de sesión, "
@@ -247,12 +309,15 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
                     if edad >= _SESSION_STALE_DAYS
                     else None,
                 }
+                if settings.expose_paths:
+                    info["session"]["path"] = str(session)
             else:
                 info["session"] = {
-                    "path": str(session),
                     "missing": True,
                     "note": "No existe: ejecuta `notebooklm login`.",
                 }
+                if settings.expose_paths:
+                    info["session"]["path"] = str(session)
         except Exception as exc:  # noqa: BLE001 - un detalle extra nunca debe tumbar el health_check
             info["session"] = {"unknown": True, "detail": describe(exc)}
         return info
@@ -607,6 +672,9 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         literal: Annotated[
             bool, Field(description="true = texto literal; false = expresión regular de Python.")
         ] = True,
+        case_sensitive: Annotated[
+            bool, Field(description="Distingue mayúsculas/minúsculas (por defecto, no).")
+        ] = False,
         source_ids: Annotated[
             list[str] | None, Field(description="Limita la búsqueda a estas fuentes (requiere notebook_id).")
         ] = None,
@@ -625,7 +693,7 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         una notebook con problemas no aborta el barrido (`notebook_errors` con `ref`). Es literal salvo
         que uses `literal=false`."""
         raw = validate_text(pattern, "pattern", 300)
-        regex = validate_regex(re.escape(raw) if literal else raw)
+        regex = validate_regex(re.escape(raw) if literal else raw, case_sensitive=case_sensitive)
         _scope_ids(source_ids, notebook_id)
         targets = await _targets(notebook_id, notebook_ids, max_notebooks)
         budget, ctx = clamp(max_matches, 1, 200), clamp(context_lines, 0, 10)
@@ -658,6 +726,7 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         return {
             "pattern": raw,
             "literal": literal,
+            "case_sensitive": case_sensitive,
             **metricas,
             "count": min(len(encontrados), budget),
             "truncated": len(encontrados) > budget,
@@ -730,6 +799,7 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
                 }
                 for n in notes
             ],
+            "untrusted_content": True,
         }
 
     @mcp.tool(annotations=_READ)
@@ -758,15 +828,13 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         """Lista los artefactos generados (informes, audio, cuestionarios, mapas mentales...) y su estado."""
         nb = validate_id(notebook_id, "notebook_id")
         items = await state.run(backend.list_artifacts(nb))
-        return {"count": len(items), "artifacts": [a.to_dict() for a in items]}
+        return {"count": len(items), "artifacts": [a.to_dict() for a in items], "untrusted_content": True}
 
     @mcp.tool(annotations=_READ)
     @guard
     async def read_artifact(
         notebook_id: NotebookId,
-        artifact_id: Annotated[
-            str, Field(description="ID del artefacto (obtenlo con list_artifacts).")
-        ],
+        artifact_id: Annotated[str, Field(description="ID del artefacto (obtenlo con list_artifacts).")],
         offset: Annotated[int, Field(description="Posición (caracteres) desde la que leer.")] = 0,
         max_chars: Annotated[
             int | None, Field(description="Tamaño de página. Por defecto y máximo: NLM_MAX_CHARS.")
@@ -1051,26 +1119,31 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         nb = validate_id(notebook_id, "notebook_id")
         ready, synced, download_errors, not_ready = await _ready_sources(nb, source_ids, auto_sync)
         tope = clamp(terms, 1, 30)
-        rows: list[dict[str, Any]] = []
-        not_cached: list[str] = []
-        for s in ready:
-            item = state.cache.get(nb, s.id, allow_stale=True)
-            if item is None:
-                not_cached.append(s.id)
-                continue
-            heads = mdtools.outline(item.content)
-            rows.append(
-                {
-                    "source_id": s.id,
-                    "title": item.title or s.title,
-                    "type": s.type,
-                    "chars": len(item.content),
-                    "words": len(item.content.split()),
-                    "headings": len(heads),
-                    "top_terms": bm25.top_terms(item.content, tope),
-                    "cache_age_seconds": round(state.cache.age_seconds(nb, s.id) or 0),
-                }
-            )
+
+        def measure() -> tuple[list[dict[str, Any]], list[str]]:
+            rows: list[dict[str, Any]] = []
+            missing: list[str] = []
+            for s in ready:
+                item = state.cache.get(nb, s.id, allow_stale=True)
+                if item is None:
+                    missing.append(s.id)
+                    continue
+                heads = mdtools.outline(item.content)
+                rows.append(
+                    {
+                        "source_id": s.id,
+                        "title": item.title or s.title,
+                        "type": s.type,
+                        "chars": len(item.content),
+                        "words": len(item.content.split()),
+                        "headings": len(heads),
+                        "top_terms": bm25.top_terms(item.content, tope),
+                        "cache_age_seconds": round(state.cache.age_seconds(nb, s.id) or 0),
+                    }
+                )
+            return rows, missing
+
+        rows, not_cached = await asyncio.to_thread(measure)
         return {
             "mode": "notebook",
             "notebook_id": nb,
@@ -1102,14 +1175,10 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         return await state.sync(validate_id(notebook_id, "notebook_id"), force=force)
 
     def _export_dir(notebook_id: str, directory: str | None) -> Path:
-        """Carpeta destino: la de exportaciones del servidor, o la indicada por el agente."""
+        """Carpeta destino: dentro del workspace del proyecto, o la indicada por el agente."""
         if directory is None:
-            return settings.cache_dir / "exports" / notebook_id
-        pedida = Path(validate_text(directory, "directory", 500)).expanduser()
-        destino = pedida if pedida.is_absolute() else settings.cache_dir / "exports" / pedida
-        if destino.exists() and not destino.is_dir():
-            raise UserError("`directory` apunta a un archivo, no a una carpeta.")
-        return destino
+            return settings.export_root / notebook_id
+        return resolve_export_dir(validate_text(directory, "directory", 500), settings)
 
     @mcp.tool(annotations=_LOCAL_WRITE)
     @guard
@@ -1122,8 +1191,8 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         directory: Annotated[
             str | None,
             Field(
-                description="Carpeta destino (por defecto, la de exportaciones del servidor; "
-                "si es relativa, cuelga de ella)."
+                description="Carpeta destino dentro del workspace del proyecto (por defecto "
+                "`.notebooklm/exports/<notebook>`; una ruta relativa cuelga del workspace)."
             ),
         ] = None,
         force: Annotated[
@@ -1142,7 +1211,9 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         listos para las herramientas de archivos del agente."""
         nb = validate_id(notebook_id, "notebook_id")
         out_dir = _export_dir(nb, directory)
-        _private_mkdir(out_dir)
+        private_mkdir(out_dir)
+        if directory is not None:
+            _record_export_dir(state, nb, out_dir)
         exported_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         infos = {s.id: s for s in await state.run(backend.list_sources(nb))}
 
@@ -1153,7 +1224,7 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             item, _ = await state.fetch_markdown(nb, sid, force=refresh)
             info = infos[sid]
             name = f"{_slug(info.title)}__{sid[:8]}.md"
-            _atomic_write(out_dir / name, _front_matter(info, nb, sid, exported_at) + item.content)
+            atomic_write(out_dir / name, _front_matter(info, nb, sid, exported_at) + item.content)
             state.audit.record("export_markdown", notebook=nb, source=sid, chars=len(item.content))
             return {
                 "mode": "source",
@@ -1205,7 +1276,7 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             digest = hashlib.sha256(cached.content.encode("utf-8")).hexdigest()
             previous = previos.get(sid)
             if force or previous is None or previous["file"] != name or previous["sha256"] != digest:
-                _atomic_write(out_dir / name, _front_matter(info, nb, sid, exported_at) + cached.content)
+                atomic_write(out_dir / name, _front_matter(info, nb, sid, exported_at) + cached.content)
                 written += 1
             else:
                 unchanged += 1
@@ -1257,8 +1328,8 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             index_lines.append(
                 f"\n> Sin exportar ({len(not_written)} fuente(s) lista(s) sin Markdown): {', '.join(not_written)}"
             )
-        _atomic_write(out_dir / "INDEX.md", "\n".join(index_lines) + "\n")
-        _atomic_write(manifest_path, json.dumps(digests, ensure_ascii=False))
+        atomic_write(out_dir / "INDEX.md", "\n".join(index_lines) + "\n")
+        atomic_write(manifest_path, json.dumps(digests, ensure_ascii=False))
         state.audit.record("export_markdown", notebook=nb, files=len(files), written=written)
         return {
             "mode": "notebook",
@@ -1272,7 +1343,7 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             "sync": report,
         }
 
-    @mcp.tool(annotations=_LOCAL_WRITE)
+    @mcp.tool(annotations=_LOCAL_DESTRUCTIVE)
     @guard
     async def clear_cache(
         notebook_id: NotebookId | None = None,
@@ -1283,7 +1354,9 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         """Borra la caché local y las exportaciones (no toca nada en NotebookLM).
 
         `purge_all=True` vacía por completo el estado local (útil antes de un refresco
-        masivo); en ese caso no se requiere notebook_id."""
+        masivo); en ese caso no se requiere notebook_id. Las carpetas elegidas con
+        `export_markdown(directory=...)` **no se borran** (son carpetas del proyecto):
+        se devuelven en `custom_exports_kept`."""
         if purge_all:
             purged: list[str] = []
             if state.cache.root.is_dir():
@@ -1295,16 +1368,27 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
                         purged.append(d.name)
                     except UserError:
                         continue  # nombre de carpeta ajeno al esquema: no toca
-            if settings.cache_dir.joinpath("exports").is_dir():
-                shutil.rmtree(settings.cache_dir / "exports", ignore_errors=True)
+            if settings.export_root.is_dir():
+                # Solo carpetas con nombre de notebook: no borra archivos ajenos que el usuario
+                # haya puesto en NLM_EXPORT_ROOT.
+                for d in settings.export_root.iterdir():
+                    if not d.is_dir():
+                        continue
+                    try:
+                        validate_id(d.name)
+                    except UserError:
+                        continue
+                    shutil.rmtree(d, ignore_errors=True)
+            custom = _pop_export_dirs(state, None)
             state.audit.record("cache_purge_all", notebooks=len(purged))
-            return {"purge_all": True, "notebooks": purged, "cleared": True}
+            return {"purge_all": True, "notebooks": purged, "cleared": True, "custom_exports_kept": custom}
         if notebook_id is None:
             raise UserError("Indica notebook_id o purge_all=True; no un clear_cache ambiguo.")
         nb = validate_id(notebook_id, "notebook_id")
         state.cache.invalidate(nb)
-        shutil.rmtree(settings.cache_dir / "exports" / nb, ignore_errors=True)
-        return {"notebook_id": nb, "cleared": True}
+        shutil.rmtree(settings.export_root / nb, ignore_errors=True)
+        custom = _pop_export_dirs(state, nb)
+        return {"notebook_id": nb, "cleared": True, "custom_exports_kept": custom}
 
     # ═════════════════════════ escritura (solo NLM_MCP_MODE=readwrite) ═════════════════════════
 
@@ -1380,16 +1464,16 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         async def add_source_file(
             notebook_id: NotebookId,
             path: Annotated[
-                str, Field(description="Ruta local del archivo; debe estar dentro de NLM_UPLOAD_DIRS.")
+                str, Field(description="Ruta local del archivo, dentro del workspace del proyecto.")
             ],
             wait: Annotated[
                 bool,
                 Field(description="Espera a que NotebookLM termine de procesar la fuente (puede tardar)."),
             ] = True,
         ) -> dict[str, Any]:
-            """Sube un archivo local (PDF, DOCX, MD, TXT, audio...) como fuente. Solo desde carpetas permitidas."""
+            """Sube un archivo local (PDF, DOCX, MD, TXT, audio...) como fuente. Solo desde el workspace."""
             nb = validate_id(notebook_id, "notebook_id")
-            file_path = resolve_upload_path(path, settings.upload_dirs)
+            file_path = resolve_upload_path(path, settings)
             src = await state.run(backend.add_file(nb, file_path, wait), timeout_factor=6 if wait else 2)
             state.audit.record("add_source_file", notebook_id=nb, source_id=src.id, file=file_path.name)
             return _with_density_warning(src.to_dict(), file_path.stat().st_size, src.word_count)
@@ -1417,7 +1501,6 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             name = validate_text(filename, "filename", 200)
             if Path(name).name != name or "/" in name or "\\" in name:
                 raise UserError("filename debe ser un nombre simple, sin rutas ni separadores.")
-            require_upload_dirs(settings.upload_dirs)
 
             try:
                 raw = base64.b64decode(content_base64, validate=True)
@@ -1431,22 +1514,15 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
                     f"{_MAX_SOURCE_BYTES // (1024 * 1024)} MB."
                 )
 
-            transfer = settings.upload_dirs[0] / _TRANSFER_DIR
-            _private_mkdir(transfer)
-            # Subcarpeta única por subida: el nombre real se conserva, así NotebookLM
-            # titula la fuente "informe.pdf" y no un identificador interno.
-            holder = transfer / uuid.uuid4().hex[:8]
-            _private_mkdir(holder)  # 0o700: los bytes de otra persona no quedan legibles
+            # Carpeta temporal única fuera del proyecto: el nombre real se conserva, así
+            # NotebookLM titula la fuente "informe.pdf" y no un identificador interno.
+            holder = Path(tempfile.mkdtemp(prefix="nlm-transfer-"))
             target = holder / name
             try:
                 target.write_bytes(raw)
                 src = await state.run(backend.add_file(nb, target, wait), timeout_factor=6 if wait else 2)
             finally:
                 shutil.rmtree(holder, ignore_errors=True)
-                try:
-                    transfer.rmdir()  # solo si quedó vacío: no pisa subidas concurrentes
-                except OSError:
-                    pass
             state.audit.record("add_source_base64", notebook_id=nb, source_id=src.id, file=name)
             return _with_density_warning(src.to_dict(), len(raw), src.word_count)
 

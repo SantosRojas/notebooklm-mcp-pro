@@ -1,23 +1,34 @@
 import json
 import os
 import re
+import threading
 
 import pytest
 from conftest import GUIDE_MD, FakeBackend
 
-from nlm_mcp import bm25, mdtools
+from nlm_mcp import bm25, mdtools, strict_inputs
+from nlm_mcp.audit import AuditLog
 from nlm_mcp.cache import SourceCache
 from nlm_mcp.config import Settings, load_dotenv
 from nlm_mcp.models import SourceContent
 from nlm_mcp.state import AppState
-from nlm_mcp.validators import UserError, resolve_upload_path, validate_id, validate_regex
+from nlm_mcp.validators import (
+    UserError,
+    resolve_export_dir,
+    resolve_upload_path,
+    validate_id,
+    validate_regex,
+)
 
 
 # ── config ──
 def test_config_defaults_are_safe(tmp_path):
-    s = Settings.from_env({"NLM_CACHE_DIR": str(tmp_path)})
+    s = Settings.from_env({"NLM_CACHE_DIR": str(tmp_path), "NLM_WORKSPACE": str(tmp_path)})
     assert s.mode == "readonly" and not s.writable and not s.destructive_enabled
-    assert s.upload_dirs == () and s.default_language == "es"
+    assert s.workspace == tmp_path.resolve()
+    assert s.export_root == tmp_path.resolve() / ".notebooklm" / "exports"
+    assert s.allowed_dirs == () and not s.allow_outside_workspace and not s.expose_paths
+    assert s.default_language == "es"
 
 
 def test_destructive_requires_readwrite(tmp_path):
@@ -33,11 +44,23 @@ def test_destructive_requires_readwrite(tmp_path):
         {"NLM_MAX_CHARS": "10"},
         {"NLM_CACHE_TTL_SECONDS": "x"},
         {"NLM_LOG_LEVEL": "LOUD"},
+        {"NLM_LOG_JSON": "maybe"},
+        {"NLM_TIMEOUT_SECONDS": "nope"},
     ],
 )
 def test_config_rejects_invalid(env, tmp_path):
     with pytest.raises(ValueError):
-        Settings.from_env({"NLM_CACHE_DIR": str(tmp_path), **env})
+        Settings.from_env({"NLM_CACHE_DIR": str(tmp_path), "NLM_WORKSPACE": str(tmp_path), **env})
+
+
+def test_config_accepts_fractional_timeout_and_rejects_bad_bools(tmp_path):
+    base = {"NLM_CACHE_DIR": str(tmp_path), "NLM_WORKSPACE": str(tmp_path)}
+    assert Settings.from_env({**base, "NLM_TIMEOUT_SECONDS": "0.5"}).timeout == 0.5
+    for value in ("TRUE", "off", "no"):
+        parsed = Settings.from_env({**base, "NLM_LOG_JSON": value})
+        assert parsed.log_json is (value.upper() == "TRUE")
+    with pytest.raises(ValueError, match="booleano"):
+        Settings.from_env({**base, "NLM_LOG_JSON": "quizá"})
 
 
 def test_dotenv_does_not_override(tmp_path):
@@ -95,25 +118,46 @@ def test_upload_path_rules(tmp_path):
     allowed.mkdir()
     inside = allowed / "a.pdf"
     inside.write_text("x")
-    outside = tmp_path / "secret.txt"
+    outside = tmp_path.parent / f"{tmp_path.name}-secret.txt"
     outside.write_text("x")
-    dirs = (allowed.resolve(),)
-    assert resolve_upload_path(str(inside), dirs) == inside.resolve()
+    settings = Settings.from_env({"NLM_CACHE_DIR": str(tmp_path), "NLM_WORKSPACE": str(tmp_path)})
+    assert resolve_upload_path(str(inside), settings) == inside.resolve()
     with pytest.raises(UserError, match="fuera"):
-        resolve_upload_path(str(outside), dirs)
-    with pytest.raises(UserError, match="deshabilitada"):
-        resolve_upload_path(str(inside), ())
+        resolve_upload_path(str(outside), settings)
     with pytest.raises(UserError):
-        resolve_upload_path(str(allowed / "no-existe.pdf"), dirs)
+        resolve_upload_path(str(allowed / "no-existe.pdf"), settings)
     with pytest.raises(UserError, match="fuera"):  # traversal con ..
-        resolve_upload_path(str(allowed / ".." / "secret.txt"), dirs)
+        resolve_upload_path(str(allowed / ".." / ".." / outside.name), settings)
     link = allowed / "link.txt"
     try:
         link.symlink_to(outside)
     except OSError:
         pytest.skip("symlinks no disponibles")
     with pytest.raises(UserError, match="fuera"):  # symlink que escapa
-        resolve_upload_path(str(link), dirs)
+        resolve_upload_path(str(link), settings)
+    # escape explícito: el operador puede habilitarlo
+    relaxed = Settings.from_env(
+        {
+            "NLM_CACHE_DIR": str(tmp_path),
+            "NLM_WORKSPACE": str(tmp_path),
+            "NLM_MCP_ALLOW_OUTSIDE_WORKSPACE": "1",
+        }
+    )
+    assert resolve_upload_path(str(outside), relaxed) == outside.resolve()
+
+
+def test_export_dir_stays_inside_workspace(tmp_path):
+    settings = Settings.from_env({"NLM_CACHE_DIR": str(tmp_path), "NLM_WORKSPACE": str(tmp_path)})
+    assert resolve_export_dir("salida", settings) == (tmp_path / "salida").resolve()
+    assert resolve_export_dir(str(tmp_path / "otra"), settings) == (tmp_path / "otra").resolve()
+    with pytest.raises(UserError, match="fuera"):
+        resolve_export_dir(str(tmp_path.parent), settings)
+    with pytest.raises(UserError, match="fuera"):
+        resolve_export_dir("../fuera", settings)
+    archivo = tmp_path / "archivo.txt"
+    archivo.write_text("x")
+    with pytest.raises(UserError, match="carpeta"):
+        resolve_export_dir(str(archivo), settings)
 
 
 # ── markdown ──
@@ -208,8 +252,24 @@ def test_cache_char_count_falls_back_for_existing_metadata(tmp_path):
     assert cache.char_count("nb", "s1") == len("contenido")
 
 
+def test_cache_ignores_corrupt_metadata(tmp_path):
+    """Un metadato corrupto o incompleto no debe tumbar las tools: se trata como cache miss."""
+    cache = SourceCache(tmp_path, ttl=1000)
+    cache.put("nb", SourceContent("s1", "T", "contenido", 9))
+    meta = tmp_path / "notebooks" / "nb" / "s1.meta.json"
+    for corrupt in ('{"fetched_at": null}', '{"fetched_at": "abc"}', "[]", "no-json"):
+        meta.write_text(corrupt, encoding="utf-8")
+        assert cache.get("nb", "s1") is None
+        assert cache.get("nb", "s1", allow_stale=True).content == "contenido"
+        assert cache.age_seconds("nb", "s1") is None
+        assert cache.char_count("nb", "s1") == len("contenido")
+
+
 def test_bm25_cache_is_bounded_lru(tmp_path):
-    state = AppState(Settings.from_env({"NLM_CACHE_DIR": str(tmp_path)}), FakeBackend())
+    state = AppState(
+        Settings.from_env({"NLM_CACHE_DIR": str(tmp_path), "NLM_WORKSPACE": str(tmp_path)}),
+        FakeBackend(),
+    )
     for index in range(32):
         state.bm25_for(f"nb-{index}", [])
     state.bm25_for("nb-0", [])
@@ -326,3 +386,51 @@ def test_marcador_de_imagenes_fuera_del_indice():
     # ...pero la prosa real que habla de imágenes sí se conserva
     terms = [t["term"] for t in bm25.top_terms("imagen imagen imagen retirada del anexo", 3)]
     assert "imagen" in terms
+
+
+# ── auditoría ──
+def test_audit_rotates_and_keeps_entries(tmp_path):
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(path, max_bytes=65536)
+    log.record("grande", blob="x" * 70000)  # supera el mínimo y fuerza la rotación
+    log.record("siguiente")
+    rotated = path.with_suffix(path.suffix + ".1")
+    assert rotated.is_file() and path.is_file()
+    assert json.loads(path.read_text(encoding="utf-8").strip())["tool"] == "siguiente"
+    assert path.with_name(path.name + ".lock").is_file()
+
+
+def test_audit_concurrent_writes_do_not_lose_entries(tmp_path):
+    path = tmp_path / "audit.jsonl"
+    total = 40
+    writers = 4
+
+    def writer(index: int) -> None:
+        log = AuditLog(path)
+        for i in range(total):
+            log.record("concurrente", n=index * total + i)
+
+    threads = [threading.Thread(target=writer, args=(k,)) for k in range(writers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) == total * writers
+    assert {json.loads(line)["n"] for line in lines} == set(range(total * writers))
+
+
+# ── contrato de argumentos ──
+def test_strict_arguments_is_idempotent_and_probes_the_sdk():
+    assert strict_inputs.apply_strict_arguments() is True
+    assert strict_inputs.apply_strict_arguments() is True
+
+
+def test_strict_arguments_reverts_when_the_sdk_ignores_the_config(monkeypatch):
+    from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase
+
+    monkeypatch.setattr(strict_inputs, "_probe_strict", lambda _fn: False)
+    original = dict(ArgModelBase.model_config)
+    assert strict_inputs.apply_strict_arguments() is False
+    assert dict(ArgModelBase.model_config) == original

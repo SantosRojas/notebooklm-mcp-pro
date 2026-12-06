@@ -17,12 +17,13 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 from .models import SourceContent
 from .validators import validate_id
 
 
-def _private_mkdir(path: Path) -> None:
+def private_mkdir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(path, 0o700)
@@ -30,7 +31,7 @@ def _private_mkdir(path: Path) -> None:
         pass
 
 
-def _atomic_write(path: Path, data: str) -> None:
+def atomic_write(path: Path, data: str) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=path.suffix)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
@@ -64,17 +65,38 @@ class SourceCache:
         return self._nb_dir(notebook_id) / f"{validate_id(source_id, 'source_id')}.meta.json"
 
     # ── API ──
+    def _read_meta(self, notebook_id: str, source_id: str) -> dict[str, Any]:
+        """Metadatos como dict; cualquier corrupción se trata como caché vacía.
+
+        El archivo lo escribe este servidor, pero puede quedar a medias tras un corte,
+        editarlo una persona o venir de una versión anterior. Un metadato inválido no
+        debe tumbar una tool: simplemente se considera que no hay caché.
+        """
+        try:
+            info = json.loads(self._meta(notebook_id, source_id).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return info if isinstance(info, dict) else {}
+
+    @staticmethod
+    def _fetched_at(info: dict[str, Any]) -> float | None:
+        value = info.get("fetched_at")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        return None
+
     def get(self, notebook_id: str, source_id: str, *, allow_stale: bool = False) -> SourceContent | None:
         if self.ttl == 0 and not allow_stale:
             return None
-        md, meta = self._md(notebook_id, source_id), self._meta(notebook_id, source_id)
         try:
-            info = json.loads(meta.read_text(encoding="utf-8"))
-            content = md.read_text(encoding="utf-8")
-        except (OSError, ValueError):
+            content = self._md(notebook_id, source_id).read_text(encoding="utf-8")
+        except OSError:
             return None
-        if not allow_stale and (time.time() - float(info.get("fetched_at", 0))) > self.ttl:
-            return None
+        info = self._read_meta(notebook_id, source_id)
+        if not allow_stale:
+            fetched_at = self._fetched_at(info)
+            if fetched_at is None or (time.time() - fetched_at) > self.ttl:
+                return None
         return SourceContent(
             source_id=source_id,
             title=info.get("title", ""),
@@ -84,9 +106,9 @@ class SourceCache:
         )
 
     def put(self, notebook_id: str, item: SourceContent) -> None:
-        _private_mkdir(self._nb_dir(notebook_id))
-        _atomic_write(self._md(notebook_id, item.source_id), item.content)
-        _atomic_write(
+        private_mkdir(self._nb_dir(notebook_id))
+        atomic_write(self._md(notebook_id, item.source_id), item.content)
+        atomic_write(
             self._meta(notebook_id, item.source_id),
             json.dumps(
                 {
@@ -102,23 +124,19 @@ class SourceCache:
         d = self._nb_dir(notebook_id)
         if not d.is_dir():
             return []
-        # Los temporales de _atomic_write (.tmp-*.md) pueden quedar tras un corte de energía;
+        # Los temporales de atomic_write (.tmp-*.md) pueden quedar tras un corte de energía;
         # su nombre no es un ID válido y haría fallar invalidate() en el siguiente sync().
         return sorted(p.stem for p in d.glob("*.md") if not p.name.startswith("."))
 
     def age_seconds(self, notebook_id: str, source_id: str) -> float | None:
-        try:
-            info = json.loads(self._meta(notebook_id, source_id).read_text(encoding="utf-8"))
-            return max(0.0, time.time() - float(info["fetched_at"]))
-        except (OSError, ValueError, KeyError):
+        fetched_at = self._fetched_at(self._read_meta(notebook_id, source_id))
+        if fetched_at is None:
             return None
+        return max(0.0, time.time() - fetched_at)
 
     def char_count(self, notebook_id: str, source_id: str) -> int | None:
         """Lee el tamaño desde metadatos; calcula el valor para cachés anteriores."""
-        try:
-            info = json.loads(self._meta(notebook_id, source_id).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
+        info = self._read_meta(notebook_id, source_id)
         count = info.get("char_count")
         if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
             return count
