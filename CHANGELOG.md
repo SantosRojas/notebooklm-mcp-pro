@@ -7,6 +7,15 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 
 ### Añadido
 
+- **Workspace del proyecto**: el servidor trabaja por defecto sobre el directorio donde se invoca
+  (`NLM_WORKSPACE`, por defecto el cwd). `add_source_file` y `export_markdown` aceptan rutas dentro del
+  proyecto sin configurar carpetas estáticas; `NLM_ALLOWED_DIRS` añade raíces extra y
+  `NLM_MCP_ALLOW_OUTSIDE_WORKSPACE=1` habilita el escape explícito. `NLM_UPLOAD_DIRS` se mantiene como
+  alias de `NLM_ALLOWED_DIRS`.
+- `py.typed`, `[project.urls]` y `pydantic` como dependencia directa (se importa en `server.py` y
+  `strict_inputs.py`, pero solo llegaba de forma transitiva).
+- CI: build del wheel/sdist, `twine check` y smoke test del CLI en un entorno limpio; Dependabot para
+  `uv` y GitHub Actions; `SECURITY.md`, `CONTRIBUTING.md` y plantillas de issue/PR.
 - `read_artifact` lee y pagina informes, cuestionarios, tarjetas, mapas mentales y tablas; devuelve audio e infografías como contenido MCP multimedia y vídeo/presentaciones como adjuntos binarios. Los adjuntos tienen límite predeterminado de 20 MiB (máximo 50 MiB); `read_report` se conserva por compatibilidad.
 - `health_check` informa la **antigüedad de la sesión** (`session.age_days`, `stale` a partir de 7 días) con
   un aviso de reloguear: la caducidad de las cookies de Google no avisa y rompía las lecturas sin diagnóstico.
@@ -48,11 +57,10 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
   el mensaje del agente y en stderr, sin exponer trazas ni datos sensibles).
 - `add_source_base64` (en `readwrite`): sube bytes ya en memoria — p. ej. un adjunto de correo — sin
   obligar a mover cientos de KB de base64 por el contexto del agente. Los bytes se materializan en un
-  temporal efímero dentro de `NLM_UPLOAD_DIRS` y se borran en cuanto termina la subida (el directorio
-  de transferencia se elimina si queda vacío). Pide `NLM_UPLOAD_DIRS` con el mismo mensaje que
-  `add_source_file` y respeta el tope de 50 MB decodificados.
-- `health_check.file_upload_hint`: cuando la subida está apagada, explica en la propia respuesta qué
-  variable definir (`NLM_UPLOAD_DIRS`); `None` cuando ya está habilitada.
+  temporal efímero del sistema y se borran en cuanto termina la subida. No requiere ninguna carpeta
+  estática: el workspace del proyecto ya está permitido.
+- `health_check` informa si el acceso al workspace está disponible y solo expone rutas absolutas con
+  `NLM_MCP_EXPOSE_PATHS=1`.
 - `text_density_warning` en `add_source_file` y `add_source_base64`: avisa cuando el archivo trae
   pocas palabras para su tamaño (< 2 palabras/KB, o ninguna), el caso típico de un deck de imágenes
   que NotebookLM no puede cubrir. La clave solo aparece cuando hay aviso, así la respuesta normal no
@@ -71,7 +79,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
   del README pasan a la **forma nativa de OpenCode 2**: los servidores van bajo `mcp.servers` y para dejarlos
   configurados sin conectar se usa `disabled` (el inverso del antiguo `enabled`). OpenCode 2 sigue aceptando la
   forma anterior, pero ya no se recomienda en la documentación.
-- **Catálogo consolidado de 27 a 23 herramientas** (menos esquemas que cargar en cada conversación y
+- **Catálogo consolidado de 27 a 24 herramientas** (menos esquemas que cargar en cada conversación y
   menos pares de herramientas casi idénticas entre las que elegir), sin perder capacidades:
   - `keyword_search` y `grep` absorben su variante «entre notebooks»: sin `notebook_id` (o con
     `notebook_ids` / `max_notebooks`) recorren varias notebooks, etiquetan cada resultado con su origen y
@@ -101,16 +109,40 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
   tope). `notebooks_scanned` se calcula ahora a partir de esa lista, de modo que ambos campos no pueden
   contradecirse.
 - Verificación de calidad ampliada a `ruff format --check` y a las pruebas del barrido entre notebooks
-  (118 pasaron, 1 omitida). El catálogo de solo lectura sigue en 23; `readwrite` pasa a +10 tools.
+  (145 pasaron, 1 omitida). El catálogo de solo lectura sigue en 24; `readwrite` pasa a +10 tools.
 
 ### Corregido
 
+- **Caché tolerante a metadatos corruptos**: `fetched_at` nulo, no numérico, un JSON que no es un objeto
+  o un archivo a medias ya no lanzan `TypeError`/`AttributeError`; se tratan como *cache miss* y las tools
+  siguen funcionando. Se añadieron pruebas para `null`, texto, listas y JSON inválido.
+- **`export_markdown` contenido en el workspace**: `directory` ya no acepta rutas absolutas arbitrarias ni
+  `..` que escapen del proyecto; se resuelven symlinks y se comprueba contención. El destino por defecto es
+  `<workspace>/.notebooklm/exports/<notebook>`.
+- **`clear_cache` se anuncia como destructiva** (`destructiveHint: true`): borra caché y exportaciones
+  locales y los clientes MCP deben poder avisar de ello.
+- **Auditoría sin secretos en URLs**: se guardan sin usuario/contraseña, query ni fragmento.
+- **`health_check` no filtra rutas** por defecto; `workspace`, `cache_dir` y `session.path` solo aparecen
+  con `NLM_MCP_EXPOSE_PATHS=1`.
+- **`NLM_TIMEOUT_SECONDS` acepta decimales** (`0.5` ya no se rechaza) y las variables booleanas fallan
+  ruidosamente ante un valor desconocido en vez de convertirlo en `False`.
+- **Front matter YAML** cita `type` y `exported_at`, evitando YAML inválido con valores especiales.
+- **`validate_ids` deduplica** conservando el orden: repetir un ID no descarga dos veces la misma fuente.
+- `backend.read_artifact` mueve `stat()` y `read_bytes()` fuera del event loop.
+- **Rotación de auditoría segura entre procesos**: la comprobación de tamaño, la rotación y el
+  `append` ocurren bajo un lock de archivo (un `.lock` aparte, porque el log se renombra). Antes, dos
+  procesos podían rotar a la vez y perder entradas en la ventana entre el `rename` y la escritura.
+- **`clear_cache` rastrea las exportaciones personalizadas**: las carpetas elegidas con
+  `export_markdown(directory=...)` se registran y se devuelven en `custom_exports_kept`. No se borran
+  (son carpetas del proyecto elegidas por el usuario), pero dejan de ser invisibles y el registro se
+  limpia al vaciar la caché.
 - Las tools **rechazan los argumentos que no declaran**. Antes se descartaban en silencio: un
   `context` mal escrito en lugar de `context_lines` ejecutaba la herramienta con sus valores por
   defecto y devolvía otro resultado sin avisar (el peor fallo posible para algo que consumen agentes).
   El esquema publicado declara ahora `"additionalProperties": false`, la llamada falla nombrando el
   campo sobrante y `health_check` informa `strict_arguments` por si una versión futura de `mcp`
-  dejara de permitir esta configuración.
+  dejara de permitir esta configuración. La comprobación se hace con el propio constructor del SDK:
+  si el parche deja de surtir efecto, se revierte y se informa `false` en vez de mentir.
 - `read_report` solo puede descargar informes, pero ante un artefacto de otro tipo (un `.md` subido,
   un audio, una presentación) devolvía el «no está listo» interno de NotebookLM **aunque el artefacto
   estuviera terminado**, dejando al agente sin saber qué hacer. Ahora consulta el tipo y responde con

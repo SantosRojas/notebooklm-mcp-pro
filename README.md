@@ -1,5 +1,8 @@
 # notebooklm-mcp-pro
 
+[![CI](https://github.com/SantosRojas/notebooklm-mcp-pro/actions/workflows/ci.yml/badge.svg)](https://github.com/SantosRojas/notebooklm-mcp-pro/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Servidor **MCP** para **NotebookLM** (ahora «Gemini Notebook») pensado para que un agente de código
 **lea, busque y razone sobre los documentos de tu cuenta** gastando el mínimo de contexto, y que solo
 pueda escribir o borrar si tú lo habilitas expresamente.
@@ -105,11 +108,11 @@ el campo equivalente es `enabled` (su inverso); V2 sigue aceptando esa forma, pe
 
 ## Herramientas
 
-### Siempre disponibles (modo `readonly`) — 23
+### Siempre disponibles (modo `readonly`) — 24
 
 | Herramienta | Para qué sirve |
 |---|---|
-| `health_check` | Modo, caché, versiones, **antigüedad de la sesión** (avisa cuando toca reloguear) y `file_upload_hint` (cómo habilitar la subida si está apagada) |
+| `health_check` | Modo, versiones, **antigüedad de la sesión** (avisa cuando toca reloguear) y acceso al workspace. Las rutas absolutas solo se muestran con `NLM_MCP_EXPOSE_PATHS=1` |
 | `list_notebooks`, `get_notebook` | Notebooks, resumen generado y temas sugeridos |
 | `list_sources` | Fuentes con tipo, estado, URL y nº de palabras (filtrable; `limit` opcional) |
 | `read_source` | Fuente en Markdown, **paginada** (`offset` → `next_offset`) |
@@ -126,8 +129,8 @@ el campo equivalente es `enabled` (su inverso); V2 sigue aceptando esa forma, pe
 | `get_usage` | Cuota de la cuenta (ventanas y acciones con capacidad restante). Si la cuenta no la expone, responde `status: disabled` |
 | `get_chat_history` | Historial de chat del notebook (turnos pregunta/respuesta) |
 | `sync_notebook` | Descarga todas las fuentes a la caché local |
-| `export_markdown` | Deja un `.md` por fuente (con front matter) + `INDEX.md` en disco; **incremental** (reescribe solo lo que cambió). Con `source_id` exporta **una sola fuente**, y `directory` elige la carpeta destino |
-| `clear_cache` | Borra caché y exportaciones locales de un notebook — o de TODOS con `purge_all: true` |
+| `export_markdown` | Deja un `.md` por fuente (con front matter) + `INDEX.md` en disco; **incremental** (reescribe solo lo que cambió). Con `source_id` exporta **una sola fuente**, y `directory` elige la carpeta dentro del workspace |
+| `clear_cache` | Borra caché y exportaciones locales de un notebook — o de TODOS con `purge_all: true`. Anunciada como destructiva |
 
 Convenciones de las respuestas: `count` es lo que devuelve la llamada y `total` lo que coincide antes del
 recorte; los listados con `limit` añaden `truncated` y las lecturas paginadas `next_offset`. Lo que sale
@@ -153,9 +156,9 @@ También expone el recurso `notebooklm://notebooks`, la plantilla
 ### Con `NLM_MCP_MODE=readwrite` — +10
 
 `create_notebook`, `rename_notebook`, `add_source_url` (solo http/https), `add_source_text`,
-`add_source_file` (solo desde carpetas de `NLM_UPLOAD_DIRS`), `add_source_base64` (bytes ya en
-memoria, p. ej. un adjunto de correo: pasan por un temporal efímero dentro de `NLM_UPLOAD_DIRS` y no
-viajan por el contexto del agente), `rename_source`, `create_note`, `update_note`, `generate_report`
+`add_source_file` (cualquier archivo dentro del workspace del proyecto), `add_source_base64` (bytes ya en
+memoria, p. ej. un adjunto de correo: pasan por un temporal efímero del sistema y no viajan por el
+contexto del agente), `rename_source`, `create_note`, `update_note`, `generate_report`
 (asíncrona: luego `get_generation_status` y `read_report`).
 
 ### Con `readwrite` + `NLM_MCP_ALLOW_DESTRUCTIVE=1` — +4
@@ -186,10 +189,14 @@ después usan la caché. Con `auto_sync=false` buscan solo en lo ya descargado.
 |---|---|---|
 | `NLM_MCP_MODE` | `readonly` | `readonly` o `readwrite` |
 | `NLM_MCP_ALLOW_DESTRUCTIVE` | `0` | Habilita borrado (solo con `readwrite`) |
-| `NLM_UPLOAD_DIRS` | *(vacío)* | Carpetas permitidas para `add_source_file` y `add_source_base64` (separador `:` en Linux/Mac, `;` en Windows). Vacío = subida deshabilitada |
+| `NLM_WORKSPACE` | directorio actual | Raíz del proyecto donde el MCP puede leer y escribir. Por defecto, el directorio desde el que se invoca el servidor |
+| `NLM_ALLOWED_DIRS` | *(vacío)* | Raíces adicionales permitidas (p. ej. un monorepo), separadas por `os.pathsep`. `NLM_UPLOAD_DIRS` se acepta como alias |
+| `NLM_MCP_ALLOW_OUTSIDE_WORKSPACE` | `0` | `1` = permite leer/escribir también fuera de las raíces anteriores (úsalo con cuidado) |
+| `NLM_EXPORT_ROOT` | `<workspace>/.notebooklm/exports` | Carpeta por defecto de `export_markdown`; no puede ser el workspace ni un padre |
+| `NLM_MCP_EXPOSE_PATHS` | `0` | `1` = `health_check` devuelve rutas absolutas (workspace, caché, sesión) |
 | `NLM_STORAGE_PATH` | *(de la librería)* | Ruta a `storage_state.json` |
 | `NLM_PROFILE` | *(activo)* | Perfil de `notebooklm-py` (varias cuentas) |
-| `NLM_CACHE_DIR` | `~/.cache/notebooklm-mcp-pro` | Caché, exportaciones y auditoría |
+| `NLM_CACHE_DIR` | `~/.cache/notebooklm-mcp-pro` (`%LOCALAPPDATA%` en Windows) | Caché y auditoría |
 | `NLM_CACHE_TTL_SECONDS` | `3600` | Vigencia de la caché (`0` = nunca usarla) |
 | `NLM_MAX_CHARS` | `20000` | Tamaño máximo de página devuelta al agente (mín. 1000) |
 | `NLM_MAX_CONCURRENCY` | `4` | Llamadas simultáneas a NotebookLM |
@@ -207,24 +214,33 @@ Hay una plantilla en `.env.example`. El servidor lee `./.env` si existe (sin pis
 ## Modelo de seguridad
 
 - **Mínimo privilegio:** en `readonly` las herramientas de escritura no existen para el agente.
+- **Workspace explícito:** el agente trabaja dentro del proyecto donde se invoca el MCP; no hay una
+  carpeta estática de subida/exportación. Para salir de ahí hay que habilitarlo con
+  `NLM_MCP_ALLOW_OUTSIDE_WORKSPACE=1` o añadir raíces en `NLM_ALLOWED_DIRS`.
 - **Borrado deliberado:** doble habilitación (`readwrite` + flag) y título exacto como confirmación.
 - **Contenido no confiable:** el texto de las fuentes se marca con `untrusted_content: true` y las
   instrucciones del servidor piden tratarlo como datos, no como órdenes (mitiga *prompt injection*).
 - **IDs validados** (`[A-Za-z0-9_-]`): imposible escapar de la carpeta de caché con `../`.
-- **Subidas** solo desde carpetas permitidas; se resuelven symlinks y `..` antes de comprobar.
+- **Rutas resueltas:** se resuelven symlinks y `..` antes de comprobar contención; las subidas y las
+  exportaciones quedan dentro del workspace salvo habilitación explícita.
 - **Sin filtración de errores:** al agente solo llegan mensajes controlados (nunca cookies, rutas ni
   trazas). Cada fallo lleva un `ref` (p. ej. `... (ref 3a9c1f2b)`) que aparece en los logs de stderr
-  para que el operador pueda encontrar la traza exacta.
+  para que el operador pueda encontrar la traza exacta. `health_check` no expone rutas salvo con
+  `NLM_MCP_EXPOSE_PATHS=1`.
 - **Caché privada:** directorios `0700`, archivos `0600`, escritura atómica. Nota: los permisos POSIX
   se aplican en Linux/Mac; en Windows se ignora silenciosamente (protege la ruta con tu perfil).
 - **Auditoría** JSONL de toda escritura/borrado; nunca guarda contenido, solo longitud y huella SHA-256.
+  Las URLs se guardan sin credenciales, query ni fragmento.
 - **Transporte:** `stdio` por defecto. `--transport streamable-http` solo enlaza a loopback; `--allow-remote`
   existe pero **no hay autenticación**: expondría tu sesión de Google. No lo uses sin un proxy con autenticación.
-- `grep` es **literal por defecto**; con `literal=false` usa regex de Python (limitada a 300
-  caracteres y con un presupuesto de ~5 s de escaneo: si la regex es patológica, se corta y devuelve
-  `timed_out: true`, aunque una única línea con backtracking catastrófico puede seguir demorando).
-- `export_markdown` con `directory` escribe donde le pidas (absoluto, o relativo a la carpeta de
-  exportaciones del servidor): es una escritura local a cargo del agente, como el resto de `readonly`.
+- `grep` es **literal por defecto** y no distingue mayúsculas (`case_sensitive=true` lo cambia); con
+  `literal=false` usa regex de Python (limitada a 300 caracteres y con un presupuesto de ~5 s de escaneo:
+  si la regex es patológica, se corta y devuelve `timed_out: true`, aunque una única línea con
+  backtracking catastrófico puede seguir demorando).
+- `export_markdown` con `directory` escribe en la carpeta indicada **dentro del workspace** (relativa al
+  proyecto o absoluta si está contenida); una ruta externa se rechaza salvo habilitación explícita.
+  `clear_cache` **no borra** esas carpetas personalizadas (son del proyecto): las devuelve en
+  `custom_exports_kept` para que sepas dónde quedaron.
 
 ## Arquitectura
 
@@ -237,7 +253,7 @@ src/nlm_mcp/
   cache.py      caché Markdown en disco (TTL, atómica, privada)
   mdtools.py    outline, secciones, paginación, grep, troceado
   bm25.py       búsqueda léxica local
-  validators.py IDs, rutas de subida, regex
+  validators.py IDs, rutas del workspace (contención y symlinks), regex
   errors.py     excepciones de la librería -> mensajes accionables
   config.py     configuración validada (inmutable)
   audit.py      auditoría JSONL
@@ -250,25 +266,33 @@ otro origen de datos, solo se toca `backend.py`.
 
 ```bash
 uv sync --extra dev        # o: pip install -e ".[dev]"
-uv run --extra dev pytest
+uv run --extra dev pytest --cov=nlm_mcp
 uv run --extra dev ruff check .
 uv run --extra dev ruff format --check .
 uv run --extra dev mypy
+uv build
 ```
 
-119 pruebas (118 pasan, 1 omitida): unitarias (config, validadores, Markdown, BM25, caché), de servidor
+146 pruebas (145 pasan, 1 omitida): unitarias (config, validadores, Markdown, BM25, caché), de servidor
 completo con un cliente MCP en memoria (modos, gating de seguridad, paginación, búsqueda local en una o
 varias notebooks, grep con contexto, exportación incremental y a una carpeta elegida, errores, escritura,
 borrado, recursos, prompts,
 CLI, generaciones con y sin espera, cuota e historial) y del adaptador
 contra los **modelos reales** de `notebooklm-py` (incluidos los reintentos ante errores transitorios).
-`ruff check`, `ruff format --check` y `mypy` (configuración laxa, solo `src/`) y las pruebas corren en CI en cada push
-(GitHub Actions, `.github/workflows/ci.yml`).
+`ruff check`, `ruff format --check`, `mypy` (configuración laxa, solo `src/`), `pytest` con cobertura
+(línea base ~87 %) y el build del wheel/sdist con smoke test del CLI corren en CI en cada push
+(GitHub Actions, `.github/workflows/ci.yml`). Un workflow semanal fuerza la última versión permitida de
+`notebooklm-py` y ejecuta las pruebas del adaptador.
 
 **Estado de verificación:** las pruebas no se ejecutan contra Google (requieren una cuenta real).
 El adaptador se validó con instancias reales de las clases de la librería y un cliente simulado; la
 primera ejecución real con tu cuenta puede revelar diferencias. Empieza con `notebooklm-mcp-pro --check`
 y una lectura sobre un notebook de prueba.
+
+## Contribuir y seguridad
+
+- [CONTRIBUTING.md](CONTRIBUTING.md): entorno, checks y reglas de diseño.
+- [SECURITY.md](SECURITY.md): cómo reportar vulnerabilidades y modelo de amenazas.
 
 ## Solución de problemas
 
@@ -283,6 +307,7 @@ y una lectura sobre un notebook de prueba.
 | Una fuente no aparece en búsquedas locales | Solo se descargan fuentes en estado `ready`; revisa `list_sources` |
 | `read_artifact` rechaza un adjunto por tamaño | El límite predeterminado es 20 MiB; reintenta con `max_bytes` mayor, hasta 50 MiB. Los adjuntos son contenido no confiable |
 | `get_usage` devuelve `status: disabled` | La API interna de cuota no está habilitada para esa cuenta; el resto de herramientas funciona igual |
-| `add_source_file` / `add_source_base64` dice «deshabilitada» | Define `NLM_UPLOAD_DIRS` (lo mismo anuncia `health_check.file_upload_hint`) y reinicia el cliente MCP |
+| `add_source_file` dice «fuera del workspace» | La ruta está fuera del proyecto donde se invoca el MCP. Usa una ruta dentro del proyecto, añade la raíz en `NLM_ALLOWED_DIRS` o habilita `NLM_MCP_ALLOW_OUTSIDE_WORKSPACE=1` |
+| `export_markdown` rechaza `directory` | El destino está fuera del workspace. Usa una ruta dentro del proyecto o habilita el escape explícito |
 | `text_density_warning` en una subida | Pocas palabras para el tamaño: el material es de imágenes/escaneado y puede quedar sin cubrir. Añade una fuente de texto complementaria |
 | Falla tras actualizar `notebooklm-py` | API no oficial: mantén la versión fijada o ajusta `backend.py` |
