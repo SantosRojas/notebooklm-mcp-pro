@@ -42,6 +42,9 @@ jobs:
       - name: Instalar dependencias
         run: uv sync --extra dev --frozen
 
+      - name: Verificar lockfile
+        run: uv lock --check
+
       - name: Lint (ruff)
         run: |
           uv run --extra dev ruff check .
@@ -51,4 +54,25 @@ jobs:
         run: uv run --extra dev mypy
 
       - name: Pruebas (pytest)
-        run: uv run --extra dev pytest
+        run: uv run --extra dev pytest --cov=nlm_mcp --cov-report=term-missing
+
+  build:
+    name: Empaquetado
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Construir wheel y sdist
+        run: uv build
+
+      - name: Validar metadatos
+        run: uvx twine check dist/*
+
+      - name: Smoke test del wheel
+        run: |
+          uv venv /tmp/smoke
+          uv pip install dist/*.whl --python /tmp/smoke/bin/python
+          /tmp/smoke/bin/notebooklm-mcp-pro --version
+          /tmp/smoke/bin/notebooklm-mcp-pro --help

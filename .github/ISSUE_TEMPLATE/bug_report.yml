@@ -1,0 +1,59 @@
+name: Bug
+description: Algo no funciona como debería
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Antes de abrir el issue, ejecuta `notebooklm-mcp-pro --version` y
+        `notebooklm-mcp-pro --check`. No incluyas cookies, `storage_state.json` ni rutas privadas.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: Qué ocurre
+      description: Comportamiento observado y esperado.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Pasos para reproducirlo
+      description: Incluye la llamada MCP (herramienta y argumentos) o el comando exacto.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Versión
+      placeholder: "0.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transporte
+      options:
+        - stdio
+        - streamable-http
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Sistema operativo y Python
+      placeholder: "Windows 11, Python 3.13"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs relevantes (sin secretos)
+      description: stderr del servidor, con `NLM_LOG_LEVEL=DEBUG` si aplica.
+      render: shell

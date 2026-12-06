@@ -1,0 +1,34 @@
+name: Mejora
+description: Proponer una herramienta, un cambio de comportamiento o documentación
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema o necesidad
+      description: Qué intentas hacer y qué te falta hoy.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Propuesta
+      description: Comportamiento esperado, nombre de la herramienta y argumentos si aplica.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativas consideradas
+      description: Cómo lo resuelves ahora o por qué otras opciones no encajan.
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Seguridad
+      options:
+        - label: La propuesta no requiere escribir fuera del workspace por defecto
+        - label: La propuesta no añade secretos a logs ni auditoría

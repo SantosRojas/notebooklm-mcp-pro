@@ -5,6 +5,10 @@ dist/
 .env
 storage_state.json
 .pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
 
 # Artefactos del MCP de Playwright (capturas, trazas, sesiones)
 .playwright-mcp/

@@ -1,0 +1,29 @@
+name: Compatibilidad notebooklm-py
+
+on:
+  schedule:
+    # Cada lunes: detecta que la API no oficial cambió dentro del rango permitido.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  adapter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Instalar dependencias
+        run: uv sync --extra dev
+
+      - name: Forzar la última versión permitida de notebooklm-py
+        run: uv pip install --upgrade "notebooklm-py[markdown]>=0.8.5,<0.9"
+
+      - name: Pruebas del adaptador
+        run: uv run --no-sync pytest tests/test_adapter.py -q
