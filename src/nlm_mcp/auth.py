@@ -11,6 +11,7 @@ quien opera el servidor está en el README ("Servirlo por HTTP").
 from __future__ import annotations
 
 import hmac
+import ipaddress
 from dataclasses import dataclass, field
 
 from mcp.server.auth.provider import AccessToken, TokenVerifier
@@ -19,6 +20,16 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import AnyHttpUrl
 
 from .config import Settings
+
+
+def _format_host(host: str) -> str:
+    """Devuelve un literal IPv6 entre corchetes para su uso en URLs y cabeceras Host."""
+    bare_host = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    try:
+        address = ipaddress.ip_address(bare_host)
+    except ValueError:
+        return host
+    return f"[{bare_host}]" if address.version == 6 else bare_host
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +114,7 @@ def build_auth(
     if host in ("0.0.0.0", "::", "[::]"):
         effective_host = "localhost"
 
-    base_url = f"http://{effective_host}:{port}/"
+    base_url = f"http://{_format_host(effective_host)}:{port}/"
     issuer_url = AnyHttpUrl(base_url)
     resource_server_url = AnyHttpUrl(base_url)
 
@@ -155,11 +166,11 @@ def build_transport_security(
     # Host concreto (IP o nombre): se añade con wildcard de puerto.
     # En 0.0.0.0 / :: el host externo es desconocido: solo vale lo que configure el usuario.
     if host not in ("0.0.0.0", "::", "[::]", "127.0.0.1", "localhost", "::1", "[::1]"):
-        allowed_hosts.append(f"{host}:*")
-        allowed_origins.append(f"http://{host}:*")
+        formatted_host = _format_host(host)
+        allowed_hosts.append(f"{formatted_host}:*")
+        allowed_origins.append(f"http://{formatted_host}:*")
         # También https: habitual detrás de un proxy que termina TLS.
-        if not host.startswith("["):  # no es IPv6
-            allowed_origins.append(f"https://{host}:*")
+        allowed_origins.append(f"https://{formatted_host}:*")
 
     # Sobreescritura por configuración (añaditiva: se suman a los defaults)
     if settings.allowed_hosts:

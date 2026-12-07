@@ -121,6 +121,23 @@ def test_build_auth_with_wildcard_host_uses_localhost_as_issuer(tmp_path):
     assert str(auth_settings.resource_server_url) == "http://localhost:9000/"
 
 
+def test_build_auth_with_ipv6_host_brackets_issuer(tmp_path):
+    settings = Settings.from_env(
+        {
+            "NLM_CACHE_DIR": str(tmp_path),
+            "NLM_WORKSPACE": str(tmp_path),
+            "NLM_MCP_AUTH_TOKEN": TOKEN,
+        }
+    )
+
+    result = build_auth(settings, host="::1", port=8765)
+
+    assert result is not None
+    _, auth_settings = result
+    assert str(auth_settings.issuer_url) == "http://[::1]:8765/"
+    assert str(auth_settings.resource_server_url) == "http://[::1]:8765/"
+
+
 # ── build_transport_security ──
 
 
@@ -142,6 +159,16 @@ def test_build_transport_security_adds_concrete_remote_host(tmp_path):
     assert "192.168.1.50:*" in ts.allowed_hosts
     assert "http://192.168.1.50:*" in ts.allowed_origins
     assert "https://192.168.1.50:*" in ts.allowed_origins
+
+
+def test_build_transport_security_brackets_remote_ipv6_host(tmp_path):
+    settings = Settings.from_env({"NLM_CACHE_DIR": str(tmp_path), "NLM_WORKSPACE": str(tmp_path)})
+
+    ts = build_transport_security(settings, host="2001:db8::1", port=9000)
+
+    assert "[2001:db8::1]:*" in ts.allowed_hosts
+    assert "http://[2001:db8::1]:*" in ts.allowed_origins
+    assert "https://[2001:db8::1]:*" in ts.allowed_origins
 
 
 def test_build_transport_security_wildcard_keeps_only_loopback(tmp_path):
