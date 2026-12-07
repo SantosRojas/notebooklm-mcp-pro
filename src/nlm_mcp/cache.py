@@ -53,6 +53,26 @@ def atomic_write(path: Path, data: str) -> None:
         raise
 
 
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Escritura atómica de adjuntos binarios: no decodifica ni normaliza los bytes."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=path.suffix)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        if os.name != "nt":
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 class SourceCache:
     def __init__(self, root: Path, ttl: int) -> None:
         self.root = Path(root) / "notebooks"

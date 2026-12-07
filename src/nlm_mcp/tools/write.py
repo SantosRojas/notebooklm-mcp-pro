@@ -253,7 +253,7 @@ def register(mcp: MCPServer, runtime: ServerRuntime) -> None:
                 Field(description="Obligatorio con 'custom'; en otros formatos, indicaciones extra."),
             ] = None,
         ) -> dict[str, Any]:
-            """Inicia la generación de un informe. Es asíncrona: consulta get_generation_status y luego read_report."""
+            """Inicia la generación de un informe. Es asíncrona: consulta get_generation_status y luego read_artifact."""
             nb = validate_id(notebook_id, "notebook_id")
             fmt = (report_format or "").strip().lower()
             if fmt not in REPORT_FORMATS:

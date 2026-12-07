@@ -63,6 +63,7 @@ _ARTIFACT_READERS = {
     "slide_deck": _ArtifactReader("download_slide_deck", ".pdf", "pdf", "application/pdf", "pdf", True),
 }
 ARTIFACT_READ_FORMATS = {kind: reader.format for kind, reader in _ARTIFACT_READERS.items()}
+ARTIFACT_READ_EXTENSIONS = {kind: reader.extension for kind, reader in _ARTIFACT_READERS.items()}
 ARTIFACT_BINARY_TYPES = frozenset(kind for kind, reader in _ARTIFACT_READERS.items() if reader.binary)
 ARTIFACT_TEXT_TYPES = frozenset(_ARTIFACT_READERS) - ARTIFACT_BINARY_TYPES
 DEFAULT_ARTIFACT_MAX_BYTES = 20 * 1024 * 1024
@@ -92,7 +93,6 @@ class Backend(Protocol):
     async def read_artifact(
         self, notebook_id: str, artifact_id: str, artifact_type: str, max_bytes: int | None = None
     ) -> ArtifactContent: ...
-    async def read_report(self, notebook_id: str, artifact_id: str) -> str: ...
     async def generation_status(self, notebook_id: str, task_id: str) -> GenerationInfo: ...
     async def get_usage(self) -> UsageInfo: ...
     async def get_chat_history(self, notebook_id: str, limit: int) -> list[ChatTurn]: ...
@@ -408,10 +408,6 @@ class NotebookLMBackend:
                 raise ArtifactSizeLimitError(size_bytes, max_bytes)
             data = await asyncio.to_thread(path.read_bytes)
             return ArtifactContent(data, reader.format, reader.mime_type)
-
-    async def read_report(self, notebook_id: str, artifact_id: str) -> str:
-        artifact = await self.read_artifact(notebook_id, artifact_id, "report")
-        return artifact.data.decode("utf-8", errors="replace")
 
     async def generation_status(self, notebook_id: str, task_id: str) -> GenerationInfo:
         return _generation(

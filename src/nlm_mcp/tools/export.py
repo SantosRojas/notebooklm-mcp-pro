@@ -1,4 +1,4 @@
-"""Exportación incremental de notebooks y fuentes a Markdown."""
+"""Exportación a disco de fuentes Markdown y artefactos generados."""
 
 from __future__ import annotations
 
@@ -10,7 +10,13 @@ from typing import Annotated, Any
 from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 
-from ..cache import atomic_write, private_mkdir
+from ..backend import (
+    ARTIFACT_BINARY_TYPES,
+    ARTIFACT_READ_EXTENSIONS,
+    DEFAULT_ARTIFACT_MAX_BYTES,
+    MAX_ARTIFACT_MAX_BYTES,
+)
+from ..cache import atomic_write, atomic_write_bytes, private_mkdir
 from ..common import (
     _LOCAL_WRITE,
     NotebookId,
@@ -19,7 +25,7 @@ from ..common import (
     _record_export_dir,
     _slug,
 )
-from ..errors import guard
+from ..errors import ArtifactSizeLimitError, guard, is_artifact_not_ready
 from ..runtime import ServerRuntime
 from ..validators import UserError, validate_id
 
@@ -186,4 +192,87 @@ def register(mcp: MCPServer, runtime: ServerRuntime) -> None:
             "not_written": not_written,
             "files": files,
             "sync": report,
+        }
+
+    @mcp.tool(annotations=_LOCAL_WRITE)
+    @guard
+    async def save_artifact(
+        notebook_id: NotebookId,
+        artifact_id: Annotated[str, Field(description="ID del artefacto (obtenlo con list_artifacts).")],
+        directory: Annotated[
+            str | None,
+            Field(
+                description="Carpeta destino dentro del workspace del proyecto (por defecto "
+                "`.notebooklm/exports/<notebook>`; una ruta relativa cuelga del workspace)."
+            ),
+        ] = None,
+        max_bytes: Annotated[
+            int | None,
+            Field(
+                description="Límite para audio, vídeo, infografías y presentaciones. Por defecto 20 MiB; "
+                "máximo 50 MiB.",
+                ge=1,
+                le=MAX_ARTIFACT_MAX_BYTES,
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Descarga un artefacto a disco (audio, vídeo, PDF, informe...) sin devolverlo al contexto.
+
+        Los adjuntos binarios se escriben tal cual, así que un audio o un vídeo no viajan como base64
+        por MCP. `directory` elige el destino dentro del workspace; el nombre se deriva del título y
+        del ID del artefacto y no puede salir de esa carpeta."""
+        nb, aid = validate_id(notebook_id, "notebook_id"), validate_id(artifact_id, "artifact_id")
+        items = await runtime.state.run(runtime.backend.list_artifacts(nb))
+        artifact = next((item for item in items if item.id == aid), None)
+        if artifact is None:
+            raise UserError("El artefacto no existe en este notebook (consúltalo con list_artifacts).")
+        kind = artifact.type.casefold()
+        extension = ARTIFACT_READ_EXTENSIONS.get(kind)
+        if extension is None:
+            raise UserError(
+                f"El artefacto {aid} es de tipo «{artifact.type}» y no tiene una representación descargable. "
+                "Se admiten report, quiz, flashcards, mind_map, data_table, audio, video, infographic "
+                "y slide_deck."
+            )
+        is_binary = kind in ARTIFACT_BINARY_TYPES
+        if not is_binary and max_bytes is not None:
+            raise UserError("max_bytes solo se aplica a audio, vídeo, infografías y presentaciones.")
+        limit = (max_bytes or DEFAULT_ARTIFACT_MAX_BYTES) if is_binary else None
+        out_dir = runtime.export_dir(nb, directory)
+        private_mkdir(out_dir)
+        if directory is not None:
+            _record_export_dir(runtime.state, nb, out_dir)
+        try:
+            content = await runtime.state.run(
+                runtime.backend.read_artifact(nb, aid, artifact.type, limit), timeout_factor=2
+            )
+        except ArtifactSizeLimitError as exc:
+            raise UserError(
+                f"El artefacto pesa {exc.size_bytes} bytes y supera el límite de {exc.limit_bytes} bytes. "
+                f"Reintenta con max_bytes (máximo {MAX_ARTIFACT_MAX_BYTES} bytes)."
+            ) from None
+        except Exception as exc:  # noqa: BLE001 - solo se traduce el estado conocido de artefacto
+            if not is_artifact_not_ready(exc):
+                raise
+            raise UserError(
+                f"El artefacto {aid} (tipo «{artifact.type}») todavía no está disponible. "
+                "Reintenta cuando termine la generación."
+            ) from None
+        if limit is not None and len(content.data) > limit:
+            raise UserError(
+                f"El artefacto pesa {len(content.data)} bytes y supera el límite de {limit} bytes. "
+                f"Reintenta con max_bytes (máximo {MAX_ARTIFACT_MAX_BYTES} bytes)."
+            )
+        name = f"{_slug(artifact.title)}__{aid[:8]}{extension}"
+        atomic_write_bytes(out_dir / name, content.data)
+        runtime.state.audit.record("save_artifact", notebook=nb, artifact=aid, bytes=len(content.data))
+        return {
+            "notebook_id": nb,
+            "artifact_id": aid,
+            "title": artifact.title,
+            "type": artifact.type,
+            "format": content.format,
+            "directory": str(out_dir),
+            "file": name,
+            "size_bytes": len(content.data),
         }

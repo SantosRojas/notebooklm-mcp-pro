@@ -29,7 +29,8 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
   `strict_inputs.py`, pero solo llegaba de forma transitiva).
 - CI: build del wheel/sdist, `twine check` y smoke test del CLI en un entorno limpio; Dependabot para
   `uv` y GitHub Actions; `SECURITY.md`, `CONTRIBUTING.md` y plantillas de issue/PR.
-- `read_artifact` lee y pagina informes, cuestionarios, tarjetas, mapas mentales y tablas; devuelve audio e infografías como contenido MCP multimedia y vídeo/presentaciones como adjuntos binarios. Los adjuntos tienen límite predeterminado de 20 MiB (máximo 50 MiB); `read_report` se conserva por compatibilidad.
+- `read_artifact` lee y pagina informes, cuestionarios, tarjetas, mapas mentales y tablas; devuelve audio e infografías como contenido MCP multimedia y vídeo/presentaciones como adjuntos binarios. Los adjuntos tienen límite predeterminado de 20 MiB (máximo 50 MiB).
+- `save_artifact` descarga a disco cualquier artefacto descargable (informes, cuestionarios, tarjetas, mapas, tablas, audio, vídeo, infografías y presentaciones) con el mismo límite de 20 MiB/50 MiB: los binarios se escriben tal cual y no viajan como base64 por el contexto del agente. `directory` elige la carpeta dentro del workspace y el nombre se deriva del título y del ID.
 - `health_check` informa la **antigüedad de la sesión** (`session.age_days`, `stale` a partir de 7 días) con
   un aviso de reloguear: la caducidad de las cookies de Google no avisa y rompía las lecturas sin diagnóstico.
 - `export_markdown` (notebook completo) es **incremental**: guarda el hash de cada fuente en `.manifest.json`, reescribe
@@ -88,6 +89,9 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 
 ### Cambiado
 
+- **`read_report` se retira**: `read_artifact` ya lee los informes con paginación, así que el flujo
+  `generate_report` → `get_generation_status` → `read_artifact` cubre el mismo caso sin mantener dos
+  herramientas para lo mismo. El catálogo sigue en 38 tools (24 en `readonly`).
 - **`server.py` deja de ser un monolito**: el registro de las 38 herramientas se reparte por dominio en
   `nlm_mcp/tools/` (`diagnostics`, `notebooks`, `sources`, `search`, `chat`, `notes`, `artifacts`, `cache`,
   `export`, `write`, `destructive`, `resources`, `prompts`); el estado compartido vive en `runtime.py` (`ServerRuntime`) y las
@@ -169,12 +173,6 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
   campo sobrante y `health_check` informa `strict_arguments` por si una versión futura de `mcp`
   dejara de permitir esta configuración. La comprobación se hace con el propio constructor del SDK:
   si el parche deja de surtir efecto, se revierte y se informa `false` en vez de mentir.
-- `read_report` solo puede descargar informes, pero ante un artefacto de otro tipo (un `.md` subido,
-  un audio, una presentación) devolvía el «no está listo» interno de NotebookLM **aunque el artefacto
-  estuviera terminado**, dejando al agente sin saber qué hacer. Ahora consulta el tipo y responde con
-  él («no es un informe (tipo `file`): usa `read_source`/`export_markdown`…») o, si el que no está
-  listo es un informe en curso, remite a `get_generation_status`. La traducción es solo para el error
-  de artefacto: un fallo de red sigue diciendo que es de red.
 - `export_markdown`: escribir en una carpeta elegida (`directory`) podía **borrar archivos del usuario**.
   La limpieza recorría todos los `.md` del destino y eliminaba los que no estaban en el manifiesto; ahora
   solo considera los registrados en el propio manifiesto y con el patrón de exportación

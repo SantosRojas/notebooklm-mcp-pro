@@ -152,7 +152,7 @@ real, así que el SDK publica metadata OAuth (`/.well-known/oauth-authorization-
 | `source_stats` | Radiografía local **sin cuota**: por fuente (caracteres, palabras, encabezados, términos dominantes) o, sin `notebook_id`, resumen de toda la caché (fuentes, caracteres, antigüedad) |
 | `ask_notebook` | Pregunta con respuesta **y citas** a las fuentes (ver nota); si NotebookLM cierra con una oferta de Studio, va en `suggestions` y no ensucia `answer` |
 | `list_notes`, `read_note` | Notas del notebook |
-| `list_artifacts`, `read_artifact`, `read_report`, `get_generation_status` | `read_artifact` lee informes, cuestionarios, tarjetas, mapas y tablas; audio e infografías vuelven como contenido multimedia y vídeo/presentaciones como adjuntos MCP. `read_report` se conserva |
+| `list_artifacts`, `read_artifact`, `save_artifact`, `get_generation_status` | `read_artifact` lee informes, cuestionarios, tarjetas, mapas y tablas; audio e infografías vuelven como contenido multimedia y vídeo/presentaciones como adjuntos MCP. `save_artifact` escribe cualquier artefacto descargable en el workspace, sin devolver base64 al contexto |
 | `get_usage` | Cuota de la cuenta (ventanas y acciones con capacidad restante). Si la cuenta no la expone, responde `status: disabled` |
 | `get_chat_history` | Historial de chat del notebook (turnos pregunta/respuesta) |
 | `sync_notebook` | Descarga todas las fuentes a la caché local |
@@ -186,7 +186,7 @@ También expone el recurso `notebooklm://notebooks`, la plantilla
 `add_source_file` (cualquier archivo dentro del workspace del proyecto), `add_source_base64` (bytes ya en
 memoria, p. ej. un adjunto de correo: pasan por un temporal efímero del sistema y no viajan por el
 contexto del agente), `rename_source`, `create_note`, `update_note`, `generate_report`
-(asíncrona: luego `get_generation_status` y `read_report`).
+(asíncrona: luego `get_generation_status` y `read_artifact`).
 
 ### Con `readwrite` + `NLM_MCP_ALLOW_DESTRUCTIVE=1` — +4
 

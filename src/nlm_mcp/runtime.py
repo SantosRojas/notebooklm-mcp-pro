@@ -133,16 +133,6 @@ class ServerRuntime:
             metricas["timed_out_notebooks"] = timed_out_notebooks
         return [fila for filas, _ok in por_notebook for fila in filas], metricas
 
-    async def artifact_type(self, nb: str, aid: str) -> str | None:
-        """Tipo del artefacto, para explicar por qué `read_report` no pudo leerlo."""
-        try:
-            for art in await self.state.run(self.backend.list_artifacts(nb)):
-                if art.id == aid:
-                    return art.type
-        except Exception:  # noqa: BLE001 - es un extra del mensaje de error: nunca debe taparlo
-            log.debug("no se pudo listar los artefactos de %s al explicar el fallo", nb, exc_info=True)
-        return None
-
     def cache_overview(self) -> dict[str, Any]:
         """Resumen local de la caché por notebook: cero red, cero cuota."""
         root = self.state.cache.root

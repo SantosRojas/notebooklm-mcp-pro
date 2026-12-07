@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from notebooklm import exceptions as nx
 
 from nlm_mcp.config import Settings
 from nlm_mcp.models import (
@@ -123,14 +122,6 @@ class FakeBackend:
             aid,
             ArtifactContent(f"contenido {artifact_type}".encode(), "json", "application/json"),
         )
-
-    async def read_report(self, nb, aid):
-        if self.report_error is not None:
-            raise self.report_error
-        if aid in ("art-file", "art-pending"):
-            # NotebookLM responde lo mismo para un archivo que para un informe en curso.
-            raise nx.ArtifactNotReadyError(aid)
-        return "# Informe\n\ncuerpo"
 
     async def generation_status(self, nb, tid):
         return GenerationInfo(tid, "completed")

@@ -39,6 +39,7 @@ async def test_readonly_registers_no_write_tools(make_server):
         "ask_notebook",
         "export_markdown",
         "read_artifact",
+        "save_artifact",
     } <= names
     for forbidden in (
         "create_notebook",
@@ -295,7 +296,7 @@ async def test_export_markdown_files(make_server, tmp_path):
         assert cl["cleared"] and not out.exists()
 
 
-async def test_notes_artifacts_report(make_server):
+async def test_notes_and_artifacts(make_server):
     async with Client(make_server()[0]) as c:
         _, n = await call(c, "list_notes", {"notebook_id": NB})
         assert n["notes"][0]["preview"] == "contenido de la nota" and n["untrusted_content"] is True
@@ -303,8 +304,6 @@ async def test_notes_artifacts_report(make_server):
         assert n["content"] == "contenido de la nota"
         _, a = await call(c, "list_artifacts", {"notebook_id": NB})
         assert a["artifacts"][0]["type"] == "report" and a["untrusted_content"] is True
-        _, rp = await call(c, "read_report", {"notebook_id": NB, "artifact_id": "art-1"})
-        assert rp["content"].startswith("# Informe")
         _, g = await call(c, "get_generation_status", {"notebook_id": NB, "task_id": "task-1"})
         assert g["status"] == "completed"
 
@@ -388,24 +387,57 @@ async def test_read_artifact_translates_not_ready_but_preserves_network_errors(m
     assert network_error and "Error de red" in message and "no está disponible" not in message
 
 
-async def test_read_report_explains_non_report_artifact(make_server):
-    """Un artefacto que no es un informe debe decirlo con su tipo: NotebookLM responde «no está
-    listo» también para un archivo terminado, y ese mensaje hacía dudar de la herramienta."""
+async def test_save_artifact_writes_text_and_binary(make_server, backend, tmp_path):
+    backend.artifact_contents["art-1"] = ArtifactContent(b"# Informe\n\ncuerpo", "markdown", "text/markdown")
+    backend.artifacts.append(ArtifactInfo("art-audio", "Audio de prueba", "audio", "completed"))
+    backend.artifact_contents["art-audio"] = ArtifactContent(b"audio-bytes", "m4a", "audio/mp4")
     async with Client(make_server()[0]) as c:
-        err, msg = await call(c, "read_report", {"notebook_id": NB, "artifact_id": "art-file"})
-        assert err and "«file»" in msg and "export_markdown" in msg
-        err, msg = await call(c, "read_report", {"notebook_id": NB, "artifact_id": "art-pending"})
-        assert err and "get_generation_status" in msg
-        err, data = await call(c, "read_report", {"notebook_id": NB, "artifact_id": "art-1"})
-        assert not err and data["artifact_id"] == "art-1"
+        err, report = await call(c, "save_artifact", {"notebook_id": NB, "artifact_id": "art-1"})
+        assert not err
+        err, audio = await call(c, "save_artifact", {"notebook_id": NB, "artifact_id": "art-audio"})
+        assert not err
+    out = tmp_path / ".notebooklm" / "exports" / NB
+    assert (out / report["file"]).read_bytes() == b"# Informe\n\ncuerpo"
+    assert report["file"].endswith(".md") and report["format"] == "markdown"
+    assert (out / audio["file"]).read_bytes() == b"audio-bytes"
+    assert audio["file"].endswith(".m4a") and audio["size_bytes"] == 11
 
 
-async def test_read_report_does_not_mask_other_errors(make_server, backend):
-    """Solo se traduce el error de artefacto: un fallo de red debe seguir diciendo que es de red."""
-    backend.report_error = nx.NetworkError("sin red")
+async def test_save_artifact_uses_directory_and_limits(make_server, backend, tmp_path):
+    backend.artifacts.append(ArtifactInfo("art-video", "Vídeo", "video", "completed"))
+    backend.artifact_contents["art-video"] = ArtifactContent(b"four", "mp4", "video/mp4")
     async with Client(make_server()[0]) as c:
-        err, msg = await call(c, "read_report", {"notebook_id": NB, "artifact_id": "art-file"})
-    assert err and "Error de red" in msg and "no es un informe" not in msg
+        err, saved = await call(
+            c,
+            "save_artifact",
+            {"notebook_id": NB, "artifact_id": "art-video", "directory": "salida"},
+        )
+    assert not err
+    assert (tmp_path / "salida" / saved["file"]).read_bytes() == b"four"
+
+    async with Client(make_server()[0]) as c:
+        result = await c.call_tool(
+            "save_artifact", {"notebook_id": NB, "artifact_id": "art-video", "max_bytes": 3}
+        )
+        assert result.is_error and "supera el límite" in result.content[0].text
+        err, msg = await call(
+            c,
+            "save_artifact",
+            {"notebook_id": NB, "artifact_id": "art-1", "max_bytes": 10},
+        )
+        assert err and "max_bytes solo se aplica" in msg
+
+
+async def test_save_artifact_rejects_unsupported_and_missing(make_server):
+    async with Client(make_server()[0]) as c:
+        err, msg = await call(c, "save_artifact", {"notebook_id": NB, "artifact_id": "art-file"})
+        missing, msg2 = await call(c, "save_artifact", {"notebook_id": NB, "artifact_id": "missing"})
+        escape, msg3 = await call(
+            c, "save_artifact", {"notebook_id": NB, "artifact_id": "art-1", "directory": ".."}
+        )
+    assert err and "tipo «file»" in msg and "audio" in msg
+    assert missing and "no existe" in msg2
+    assert escape and "fuera del workspace" in msg3
 
 
 # ── robustez ──
