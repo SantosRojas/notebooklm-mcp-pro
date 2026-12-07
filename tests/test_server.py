@@ -10,11 +10,11 @@ from mcp import Client
 from mcp.types import AudioContent, EmbeddedResource, ImageContent
 from notebooklm import exceptions as nx
 
-from nlm_mcp import server as server_module
 from nlm_mcp.__main__ import main
 from nlm_mcp.cache import SourceCache
 from nlm_mcp.models import ArtifactContent, ArtifactInfo, GenerationInfo
 from nlm_mcp.textdensity import density_warning
+from nlm_mcp.tools import search as search_module
 
 
 async def call(client, name, args=None):
@@ -241,7 +241,7 @@ async def test_grep_literal_vs_regex(make_server):
 
 
 async def test_grep_regex_cold_cache_budget_starts_after_download(make_server, backend, monkeypatch):
-    monkeypatch.setattr(server_module, "_REGEX_SCAN_BUDGET_SECONDS", 0.2)
+    monkeypatch.setattr(search_module, "_REGEX_SCAN_BUDGET_SECONDS", 0.2)
     original = backend.get_source_markdown
 
     async def slow_download(notebook_id, source_id):
