@@ -90,7 +90,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 
 - **`server.py` deja de ser un monolito**: el registro de las 38 herramientas se reparte por dominio en
   `nlm_mcp/tools/` (`diagnostics`, `notebooks`, `sources`, `search`, `chat`, `notes`, `artifacts`, `cache`,
-  `write`, `resources`, `prompts`); el estado compartido vive en `runtime.py` (`ServerRuntime`) y las
+  `export`, `write`, `destructive`, `resources`, `prompts`); el estado compartido vive en `runtime.py` (`ServerRuntime`) y las
   constantes/helpers sin estado en `common.py`. Cambio puramente estructural —mismos nombres, esquemas,
   mensajes y orden de registro equivalente—: `server.py` pasa de ~1.800 a ~107 líneas y la suite completa
   (206 tests) sigue verde, con `ruff` y `mypy` limpios.
