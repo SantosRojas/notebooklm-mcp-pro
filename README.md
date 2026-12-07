@@ -236,8 +236,8 @@ después usan la caché. Con `auto_sync=false` buscan solo en lo ya descargado.
 | `NLM_STRIP_IMAGES` | `1` | Recorta imágenes incrustadas (base64) del Markdown de las fuentes: los PDFs con screenshots vienen con MB de blobs; por defecto se reemplazan por marcadores de texto |
 | `NLM_LOG_LEVEL` | `INFO` | Los logs van a **stderr** (stdout es del protocolo) |
 | `NLM_MCP_AUTH_TOKEN` | *(vacío)* | Token Bearer estático para `streamable-http` (mín. 16 caracteres, sin espacios en los extremos). Sin él, el servidor HTTP remoto no arranca |
-| `NLM_MCP_ALLOWED_HOSTS` | *(vacío)* | Cabeceras `Host` admitidas en `streamable-http`, separadas por `os.pathsep` (p. ej. `mi-proxy.local:*`). Vacío = solo loopback |
-| `NLM_MCP_ALLOWED_ORIGINS` | *(vacío)* | Cabeceras `Origin` admitidas, separadas por `os.pathsep` (p. ej. `https://mi-proxy.local`) |
+| `NLM_MCP_ALLOWED_HOSTS` | *(vacío)* | Cabeceras `Host` admitidas en `streamable-http`, separadas por `;` (p. ej. `mi-proxy.local:*`). Vacío = solo loopback |
+| `NLM_MCP_ALLOWED_ORIGINS` | *(vacío)* | Cabeceras `Origin` admitidas, separadas por `;` (p. ej. `https://mi-proxy.local`) |
 
 Hay una plantilla en `.env.example`. El servidor lee `./.env` si existe (sin pisar variables ya definidas).
 

@@ -160,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"Aviso: el servidor escucha en {args.host} y solo acepta peticiones de loopback.\n"
             "  Define NLM_MCP_ALLOWED_HOSTS con los nombres que usarán los clientes\n"
-            "  (separados por ';' en Windows, ':' en Unix), p. ej. NLM_MCP_ALLOWED_HOSTS=miproxy.local:*",
+            "  (separados por ';'), p. ej. NLM_MCP_ALLOWED_HOSTS=miproxy.local:*",
             file=sys.stderr,
         )
 

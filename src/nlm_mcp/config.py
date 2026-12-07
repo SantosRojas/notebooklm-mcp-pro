@@ -59,11 +59,14 @@ def _int(env: Mapping[str, str], name: str, default: int, minimum: int = 1) -> i
 
 
 def _parse_list_env(env: Mapping[str, str], name: str) -> tuple[str, ...]:
-    """Parsea una variable de entorno como lista separada por os.pathsep."""
+    """Parsea una variable de entorno como lista separada por ';'.
+
+    No se usa ``os.pathsep``: en Unix es ':' y tanto los hosts (``host:puerto``) como las
+    URLs de origen (``https://...``) contienen ':'."""
     value = _get(env, name)
     if not value:
         return ()
-    return tuple(part.strip() for part in value.split(os.pathsep) if part.strip())
+    return tuple(part.strip() for part in value.split(";") if part.strip())
 
 
 def _default_cache_dir() -> Path:

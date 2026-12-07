@@ -132,6 +132,9 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 
 ### Corregido
 
+- **`NLM_MCP_ALLOWED_HOSTS` / `NLM_MCP_ALLOWED_ORIGINS` usan `;` como separador en todas las plataformas**:
+  antes se usaba `os.pathsep`, que en Linux/Unix es `:`, así que los hosts (`host:puerto`) y las URLs
+  (`https://...`) se partían en fragmentos inválidos. `NLM_ALLOWED_DIRS` mantiene `os.pathsep` porque son rutas.
 - **`clear_cache` de un notebook individual queda auditado** (evento `cache_clear` con su `notebook_id`):
   antes solo se registraba el barrido completo (`cache_purge_all`).
 - **Los permisos POSIX de la caché (`0700`/`0600`) ya no se aplican en Windows**: `os.chmod` puede interferir

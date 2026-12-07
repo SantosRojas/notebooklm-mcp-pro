@@ -270,7 +270,7 @@ def test_verifier_repr_excludes_token():
 
 
 def test_settings_allowed_hosts_origins_parsed(tmp_path):
-    """NLM_MCP_ALLOWED_HOSTS y NLM_MCP_ALLOWED_ORIGINS se parsean como listas por os.pathsep."""
+    """NLM_MCP_ALLOWED_HOSTS y NLM_MCP_ALLOWED_ORIGINS se parsean como listas separadas por ';'."""
     settings = Settings.from_env(
         {
             "NLM_CACHE_DIR": str(tmp_path),
