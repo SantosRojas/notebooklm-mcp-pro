@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, MutableMapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 MODES = ("readonly", "readwrite")
@@ -58,6 +58,14 @@ def _int(env: Mapping[str, str], name: str, default: int, minimum: int = 1) -> i
     return parsed
 
 
+def _parse_list_env(env: Mapping[str, str], name: str) -> tuple[str, ...]:
+    """Parsea una variable de entorno como lista separada por os.pathsep."""
+    value = _get(env, name)
+    if not value:
+        return ()
+    return tuple(part.strip() for part in value.split(os.pathsep) if part.strip())
+
+
 def _default_cache_dir() -> Path:
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
@@ -89,6 +97,10 @@ class Settings:
     retries: int
     default_language: str
     strip_images: bool
+    # Autenticación Bearer estática para streamable-http
+    auth_token: str | None = field(default=None, repr=False)
+    allowed_hosts: tuple[str, ...] = field(default_factory=tuple)
+    allowed_origins: tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def writable(self) -> bool:
@@ -151,6 +163,25 @@ class Settings:
         if log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             raise ValueError(f"NLM_LOG_LEVEL inválido: {log_level!r}")
 
+        # Autenticación Bearer estática
+        # Se lee sin strip para poder distinguir "token con espacios" de "token limpio".
+        raw_auth_token = env.get("NLM_MCP_AUTH_TOKEN")
+        if raw_auth_token is not None:
+            # Primero los caracteres de control: un salto de línea es también "espacio"
+            # y el mensaje de espacios no explicaría lo que pasa.
+            if any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw_auth_token):
+                raise ValueError("NLM_MCP_AUTH_TOKEN no debe contener caracteres de control")
+            if raw_auth_token != raw_auth_token.strip():
+                raise ValueError("NLM_MCP_AUTH_TOKEN no debe tener espacios al inicio o final")
+            if len(raw_auth_token) < 16:
+                raise ValueError("NLM_MCP_AUTH_TOKEN debe tener al menos 16 caracteres")
+            auth_token = raw_auth_token
+        else:
+            auth_token = None
+
+        allowed_hosts = _parse_list_env(env, "NLM_MCP_ALLOWED_HOSTS")
+        allowed_origins = _parse_list_env(env, "NLM_MCP_ALLOWED_ORIGINS")
+
         return cls(
             mode=mode,
             allow_destructive=_bool(env, "NLM_MCP_ALLOW_DESTRUCTIVE"),
@@ -173,6 +204,9 @@ class Settings:
             retries=min(_int(env, "NLM_RETRIES", 2, minimum=0), 5),
             default_language=_get(env, "NLM_DEFAULT_LANGUAGE") or "es",
             strip_images=_bool(env, "NLM_STRIP_IMAGES", default=True),
+            auth_token=auth_token,
+            allowed_hosts=allowed_hosts,
+            allowed_origins=allowed_origins,
         )
 
 
