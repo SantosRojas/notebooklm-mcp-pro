@@ -106,6 +106,33 @@ Esta es la forma nativa de OpenCode 2: los servidores van bajo `mcp.servers` y p
 configurado sin conectar se usa `disabled: true`. En OpenCode 1 el nombre va directamente bajo `mcp` y
 el campo equivalente es `enabled` (su inverso); V2 sigue aceptando esa forma, pero conviene migrarla.
 
+### Servirlo por HTTP (con autenticación)
+
+`stdio` es lo recomendado. Si necesitas `streamable-http` (varios clientes, un contenedor…), **expuesto fuera
+de loopback exige un token Bearer**: el arranque falla si no lo hay, salvo que pidas el opt-in explícito.
+
+```bash
+# 1. Token: mínimo 16 caracteres. Guárdalo como secreto, no en el repo.
+export NLM_MCP_AUTH_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+
+# 2. Arrancar escuchando en todas las interfaces (--allow-remote es obligatorio)
+notebooklm-mcp-pro --transport streamable-http --host 0.0.0.0 --allow-remote
+```
+
+El cliente envía `Authorization: Bearer <token>` en cada petición; sin él, la respuesta es **401**.
+
+| Situación | Qué pasa |
+|---|---|
+| Host remoto **sin** token y sin `--insecure-no-auth` | El arranque **falla** (código 2) con un mensaje accionable. No es un aviso |
+| Host remoto con `--insecure-no-auth` | Arranca **sin** autenticación, con aviso explícito en stderr. Solo desarrollo |
+| Escucha en `0.0.0.0` sin `NLM_MCP_ALLOWED_HOSTS` | Avisa: el host externo es desconocido, así que las peticiones remotas se rechazan con **421** (protección DNS rebinding) |
+| Token en otra variable | `--auth-token-env OTRA_VARIABLE` |
+
+**Limitación conocida:** `AuthSettings` exige `issuer_url` y `resource_server_url`, y no hay un servidor OAuth
+real, así que el SDK publica metadata OAuth (`/.well-known/oauth-authorization-server` y
+`/.well-known/oauth-protected-resource`) apuntando a este mismo servidor. El flujo OAuth **no funciona**
+(no hay `/authorize` ni `/token`): es un token estático para máquina a máquina, no un IdP.
+
 ## Herramientas
 
 ### Siempre disponibles (modo `readonly`) — 24
@@ -208,6 +235,9 @@ después usan la caché. Con `auto_sync=false` buscan solo en lo ya descargado.
 | `NLM_LOG_JSON` | `0` | `1` = logs en JSON estructurado en stderr (una línea por evento) |
 | `NLM_STRIP_IMAGES` | `1` | Recorta imágenes incrustadas (base64) del Markdown de las fuentes: los PDFs con screenshots vienen con MB de blobs; por defecto se reemplazan por marcadores de texto |
 | `NLM_LOG_LEVEL` | `INFO` | Los logs van a **stderr** (stdout es del protocolo) |
+| `NLM_MCP_AUTH_TOKEN` | *(vacío)* | Token Bearer estático para `streamable-http` (mín. 16 caracteres, sin espacios en los extremos). Sin él, el servidor HTTP remoto no arranca |
+| `NLM_MCP_ALLOWED_HOSTS` | *(vacío)* | Cabeceras `Host` admitidas en `streamable-http`, separadas por `os.pathsep` (p. ej. `mi-proxy.local:*`). Vacío = solo loopback |
+| `NLM_MCP_ALLOWED_ORIGINS` | *(vacío)* | Cabeceras `Origin` admitidas, separadas por `os.pathsep` (p. ej. `https://mi-proxy.local`) |
 
 Hay una plantilla en `.env.example`. El servidor lee `./.env` si existe (sin pisar variables ya definidas).
 
@@ -232,7 +262,8 @@ Hay una plantilla en `.env.example`. El servidor lee `./.env` si existe (sin pis
 - **Auditoría** JSONL de toda escritura/borrado; nunca guarda contenido, solo longitud y huella SHA-256.
   Las URLs se guardan sin credenciales, query ni fragmento.
 - **Transporte:** `stdio` por defecto. `--transport streamable-http` solo enlaza a loopback; `--allow-remote`
-  existe pero **no hay autenticación**: expondría tu sesión de Google. No lo uses sin un proxy con autenticación.
+  exige **autenticación Bearer** (`NLM_MCP_AUTH_TOKEN`) o el opt-in explícito `--insecure-no-auth`.
+  Sin `--insecure-no-auth`, el arranque en un host no-loopback **falla** (no es un aviso).
 - `grep` es **literal por defecto** y no distingue mayúsculas (`case_sensitive=true` lo cambia); con
   `literal=false` usa regex de Python (limitada a 300 caracteres y con un presupuesto de ~5 s de escaneo:
   si la regex es patológica, se corta y devuelve `timed_out: true`, aunque una única línea con
@@ -256,6 +287,7 @@ src/nlm_mcp/
   validators.py IDs, rutas del workspace (contención y symlinks), regex, nombres de fichero al subir
   errors.py     excepciones de la librería -> mensajes accionables
   config.py     configuración validada (inmutable)
+  auth.py       token Bearer estático y protección DNS rebinding (streamable-http)
   audit.py      auditoría JSONL
 ```
 
@@ -273,11 +305,12 @@ uv run --extra dev mypy
 uv build
 ```
 
-197 pruebas (196 pasan, 1 omitida): unitarias (config, validadores, Markdown, BM25, caché), de servidor
+205 pruebas (204 pasan, 1 omitida): unitarias (config, validadores, Markdown, BM25, caché), de servidor
 completo con un cliente MCP en memoria (modos, gating de seguridad, paginación, búsqueda local en una o
 varias notebooks, grep con contexto, exportación incremental y a una carpeta elegida, errores, escritura,
 borrado, recursos, prompts,
-CLI, generaciones con y sin espera, cuota e historial) y del adaptador
+CLI, generaciones con y sin espera, cuota e historial), de autenticación Bearer (comparación en tiempo
+constante, 401 sin token y 200 con token sobre la app HTTP real) y del adaptador
 contra los **modelos reales** de `notebooklm-py` (incluidos los reintentos ante errores transitorios).
 `ruff check`, `ruff format --check`, `mypy` (configuración laxa, solo `src/`), `pytest` con cobertura
 (línea base ~87 %) y el build del wheel/sdist con smoke test del CLI corren en CI en cada push
@@ -309,6 +342,9 @@ y una lectura sobre un notebook de prueba.
 | `get_usage` devuelve `status: disabled` | La API interna de cuota no está habilitada para esa cuenta; el resto de herramientas funciona igual |
 | `add_source_file` dice «fuya del workspace» | La ruta está fuera del proyecto donde se invoca el MCP. Usa una ruta dentro del proyecto, añade la raíz en `NLM_ALLOWED_DIRS` o habilita `NLM_MCP_ALLOW_OUTSIDE_WORKSPACE=1` |
 | `add_source_file` rechaza el nombre del archivo | Los nombres reservados de Windows (`CON`, `NUL`…), los `:` (ADS), los caracteres de control y los de más de 200 caracteres no son válidos. Renómbralo |
+| HTTP responde **401** | Falta la cabecera `Authorization: Bearer <token>` o el token no coincide con `NLM_MCP_AUTH_TOKEN` |
+| HTTP responde **421** (Host inválido) | La protección DNS rebinding rechazó la cabecera `Host`. Declara el nombre en `NLM_MCP_ALLOWED_HOSTS` |
+| El arranque HTTP remoto falla | Exponerlo exige token: define `NLM_MCP_AUTH_TOKEN` o añade `--insecure-no-auth` (solo desarrollo) |
 | `export_markdown` rechaza `directory` | El destino está fuera del workspace. Usa una ruta dentro del proyecto o habilita el escape explícito |
 | `text_density_warning` en una subida | Pocas palabras para el tamaño: el material es de imágenes/escaneado y puede quedar sin cubrir. Añade una fuente de texto complementaria |
 | Falla tras actualizar `notebooklm-py` | API no oficial: mantén la versión fijada o ajusta `backend.py` |

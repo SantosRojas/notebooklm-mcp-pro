@@ -31,6 +31,8 @@ from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlparse
 
+from mcp.server.auth.provider import TokenVerifier
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.types import (
     AudioContent,
@@ -233,7 +235,13 @@ def _page_size(settings: Settings, requested: int | None) -> int:
     return clamp(requested or settings.max_chars, 1000, settings.max_chars)
 
 
-def build_server(settings: Settings, backend: Backend | None = None) -> MCPServer:
+def build_server(
+    settings: Settings,
+    backend: Backend | None = None,
+    *,
+    token_verifier: TokenVerifier | None = None,
+    auth: AuthSettings | None = None,
+) -> MCPServer:
     # Antes de registrar ninguna tool: un argumento mal escrito debe fallar, no ignorarse.
     strict_args = apply_strict_arguments()
     backend = backend or NotebookLMBackend(settings)
@@ -246,7 +254,16 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         finally:
             await backend.close()
 
-    mcp = MCPServer(name="notebooklm-pro", version=__version__, instructions=INSTRUCTIONS, lifespan=lifespan)
+    # El SDK exige token_verifier y auth juntos: sin auth no hay Bearer, y con auth
+    # sin verifier el arranque falla. En stdio no se pasa ninguno (transporte local).
+    mcp = MCPServer(
+        name="notebooklm-pro",
+        version=__version__,
+        instructions=INSTRUCTIONS,
+        lifespan=lifespan,
+        token_verifier=token_verifier,
+        auth=auth,
+    )
 
     async def titles(notebook_id: str) -> dict[str, str]:
         try:
@@ -275,6 +292,8 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             "strict_arguments": strict_args,
             "cache_ttl_seconds": settings.cache_ttl,
             "max_chars_per_page": settings.max_chars,
+            # Solo si hay token Bearer configurado para streamable-http: nunca el token.
+            "http_auth_enabled": bool(settings.auth_token),
         }
         if settings.expose_paths:
             info["workspace"] = str(settings.workspace)

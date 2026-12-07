@@ -6,9 +6,11 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import sys
 
 from . import __version__
+from .auth import build_auth, build_transport_security
 from .config import Settings, load_dotenv
 from .server import build_server
 
@@ -66,8 +68,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--allow-remote",
         action="store_true",
-        help="Permite enlazar fuera de loopback. PELIGROSO: el servidor no tiene autenticación "
-        "y expone tu sesión de Google; úsalo solo detrás de un proxy con autenticación.",
+        help="Permite enlazar fuera de loopback. Requiere autenticación (NLM_MCP_AUTH_TOKEN) "
+        "o --insecure-no-auth explícito.",
+    )
+    parser.add_argument(
+        "--auth-token-env",
+        default="NLM_MCP_AUTH_TOKEN",
+        help="Nombre de la variable de entorno de la que leer el token Bearer estático "
+        "(por defecto: NLM_MCP_AUTH_TOKEN).",
+    )
+    parser.add_argument(
+        "--insecure-no-auth",
+        action="store_true",
+        help="Permite arrancar streamable-http SIN autenticación (SOLO para desarrollo/testing). "
+        "Imprime aviso en stderr. NO usar en producción.",
     )
     parser.add_argument("--env-file", default=None, help="Ruta a un .env (por defecto ./.env si existe).")
     parser.add_argument("--check", action="store_true", help="Verifica configuración y sesión, y termina.")
@@ -75,8 +89,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     load_dotenv(args.env_file)
+    # El token puede venir de otra variable: se copia al nombre canónico sobre una copia
+    # del entorno (no se muta os.environ) antes de construir la configuración.
+    env = dict(os.environ)
+    if args.auth_token_env != "NLM_MCP_AUTH_TOKEN":
+        custom_token = env.get(args.auth_token_env)
+        if custom_token is not None:
+            env["NLM_MCP_AUTH_TOKEN"] = custom_token
     try:
-        settings = Settings.from_env()
+        settings = Settings.from_env(env)
     except ValueError as exc:
         print(f"Configuración inválida: {exc}", file=sys.stderr)
         return 2
@@ -86,22 +107,65 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         return asyncio.run(_check(settings))
 
-    server = build_server(settings)
-    if args.transport == "stdio":
-        server.run("stdio")
-        return 0
-
+    # Comprobación existente: host no-loopback requiere --allow-remote
     if args.host not in _LOOPBACK and not args.allow_remote:
         print(
             f"Rechazado: --host {args.host} no es loopback. Usa --allow-remote bajo tu responsabilidad.",
             file=sys.stderr,
         )
         return 2
-    if args.host not in _LOOPBACK:
-        logging.getLogger("nlm_mcp").warning(
-            "Servidor HTTP expuesto SIN autenticación en %s:%s", args.host, args.port
+
+    # Determinar si el servidor va a escuchar en una interfaz no-loopback
+    # (esto implica que --allow-remote se dio, porque sino habríamos retornado arriba)
+    is_remote = args.host not in _LOOPBACK
+
+    # Validación de autenticación para transporte HTTP en interfaz no-loopback
+    if args.transport == "streamable-http" and is_remote:
+        has_token = bool(settings.auth_token)
+        if not has_token and not args.insecure_no_auth:
+            print(
+                "Error: transporte streamable-http en host remoto requiere autenticación.\n"
+                "  Opciones:\n"
+                "  1. Define NLM_MCP_AUTH_TOKEN (o usa --auth-token-env VAR) con un token de >=16 caracteres.\n"
+                "  2. Usa --insecure-no-auth para arrancar SIN autenticación (solo desarrollo, imprime warning).",
+                file=sys.stderr,
+            )
+            return 2
+        if not has_token and args.insecure_no_auth:
+            logging.getLogger("nlm_mcp").warning(
+                "INSECURITY WARNING: Servidor HTTP expuesto en %s:%s SIN autenticación "
+                "(--insecure-no-auth). NO usar en producción.",
+                args.host,
+                args.port,
+            )
+        elif has_token:
+            logging.getLogger("nlm_mcp").info(
+                "Autenticación Bearer habilitada para streamable-http en %s:%s",
+                args.host,
+                args.port,
+            )
+
+    if args.transport == "stdio":
+        # Transporte local por tubería: la autenticación no aplica (y no se construye).
+        build_server(settings).run("stdio")
+        return 0
+
+    transport_security = build_transport_security(settings, host=args.host, port=args.port)
+    auth_pair = build_auth(settings, host=args.host, port=args.port)
+    token_verifier, auth_settings = auth_pair if auth_pair else (None, None)
+
+    if is_remote and args.host in ("0.0.0.0", "::", "[::]") and not settings.allowed_hosts:
+        # Con escucha wildcard no se puede saber el Host que usarán los clientes:
+        # la protección DNS rebinding rechazará las peticiones (421) salvo que se declaren.
+        print(
+            f"Aviso: el servidor escucha en {args.host} y solo acepta peticiones de loopback.\n"
+            "  Define NLM_MCP_ALLOWED_HOSTS con los nombres que usarán los clientes\n"
+            "  (separados por ';' en Windows, ':' en Unix), p. ej. NLM_MCP_ALLOWED_HOSTS=miproxy.local:*",
+            file=sys.stderr,
         )
-    server.run("streamable-http", host=args.host, port=args.port)
+
+    server = build_server(settings, token_verifier=token_verifier, auth=auth_settings)
+    server.run("streamable-http", host=args.host, port=args.port, transport_security=transport_security)
     return 0
 
 

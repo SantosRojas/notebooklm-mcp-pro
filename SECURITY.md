@@ -31,9 +31,13 @@ locales. Los límites de confianza son:
 - **La API de NotebookLM no es oficial.** Puede cambiar sin aviso. Una actualización de
   `notebooklm-py` puede romper el adaptador; por eso la versión está acotada y las actualizaciones se
   revisan por separado.
-- **El transporte HTTP no tiene autenticación.** `--transport streamable-http` solo escucha en loopback
-  por defecto. `--allow-remote` no añade autenticación: expondría la sesión de Google. Úsalo únicamente
-  detrás de un proxy con autenticación y TLS.
+- **El transporte HTTP exige autenticación fuera de loopback.** `--transport streamable-http` solo escucha
+  en loopback por defecto. Con `--allow-remote` (o un `--host` no-loopback) el arranque **falla** si no hay
+  un token Bearer en `NLM_MCP_AUTH_TOKEN`; `--insecure-no-auth` lo permite de forma explícita y solo emite
+  un aviso. El token es un secreto: trátalo como una contraseña (no lo versiones, no lo imprimas).
+  `NLM_MCP_ALLOWED_HOSTS`/`NLM_MCP_ALLOWED_ORIGINS` acotan las cabeceras `Host`/`Origin` admitidas
+  (protección DNS rebinding); sin ellos, solo se acepta loopback. Aun con token, usa TLS: el token viaja
+  en claro sobre HTTP.
 
 ## Qué NO es un problema de seguridad
 

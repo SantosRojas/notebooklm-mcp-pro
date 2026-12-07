@@ -7,6 +7,15 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 
 ### Añadido
 
+- **Autenticación Bearer en `streamable-http`**: el token estático se configura con `NLM_MCP_AUTH_TOKEN`
+  (mín. 16 caracteres; nunca aparece en logs, en `health_check` ni en el `repr` de `Settings`) y el cliente
+  lo envía como `Authorization: Bearer <token>`. Exponer el servidor fuera de loopback **falla al arrancar**
+  si no hay token, salvo opt-in explícito con `--insecure-no-auth` (que solo emite un aviso).
+  `--auth-token-env OTRA_VARIABLE` permite leer el token de otra variable. La comparación del token es en
+  tiempo constante (`hmac.compare_digest`) y soporta tokens no ASCII.
+- **Protección DNS rebinding** en el transporte HTTP: `NLM_MCP_ALLOWED_HOSTS` y `NLM_MCP_ALLOWED_ORIGINS`
+  declaran las cabeceras `Host`/`Origin` admitidas (por defecto, solo loopback). Escuchar en `0.0.0.0`
+  sin declararlos avisa de que las peticiones remotas se rechazarán con 421.
 - **Validación de nombres de fichero al subir** (`add_source_file` y `add_source_base64`): se rechazan los
   nombres reservados de Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`), los Alternate Data Streams
   (`:`), los caracteres de control, los nombres terminados en `.` o espacio, el espacio inicial y los de más
