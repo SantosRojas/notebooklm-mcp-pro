@@ -40,7 +40,9 @@ def register(mcp: MCPServer, runtime: ServerRuntime) -> None:
         nb = validate_id(notebook_id, "notebook_id")
         q = validate_text(question, "question", 4000)
         conv = validate_conversation_id(conversation_id) if conversation_id else None
-        result = await runtime.state.run(runtime.backend.ask(nb, q, validate_ids(source_ids), conv), timeout_factor=3)
+        result = await runtime.state.run(
+            runtime.backend.ask(nb, q, validate_ids(source_ids), conv), timeout_factor=3
+        )
         names = await runtime.titles(nb)
         answer, suggestions = split_suggestions(result.answer)
         payload: dict[str, Any] = {
@@ -75,7 +77,9 @@ def register(mcp: MCPServer, runtime: ServerRuntime) -> None:
         Los turnos vienen recortados y sin conversation_id: para repreguntar con contexto, usa el
         que devolvió ask_notebook."""
         nb = validate_id(notebook_id, "notebook_id")
-        turns = await runtime.state.run(runtime.backend.get_chat_history(nb, clamp(limit, 1, 50)), timeout_factor=2)
+        turns = await runtime.state.run(
+            runtime.backend.get_chat_history(nb, clamp(limit, 1, 50)), timeout_factor=2
+        )
         return {
             "notebook_id": nb,
             "count": len(turns),

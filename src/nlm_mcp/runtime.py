@@ -36,8 +36,8 @@ class ServerRuntime:
         except Exception:  # noqa: BLE001 - los títulos son un extra, no deben tumbar la respuesta
             return {}
 
-    async def ready_sources(self,
-        nb: str, source_ids: list[str] | None, auto_sync: bool
+    async def ready_sources(
+        self, nb: str, source_ids: list[str] | None, auto_sync: bool
     ) -> tuple[list[Any], int, list[dict[str, str]], list[str]]:
         """(fuentes listas, descargadas ahora, errores de descarga, ids que aún no están listas)."""
         infos = await self.state.run(self.backend.list_sources(nb))
@@ -47,8 +47,8 @@ class ServerRuntime:
         synced, errors = (await self.state.ensure_cached(nb, [s.id for s in ready])) if auto_sync else (0, [])
         return ready, synced, errors, sin_listar
 
-    async def targets(self,
-        notebook_id: str | None, notebook_ids: list[str] | None, max_notebooks: int
+    async def targets(
+        self, notebook_id: str | None, notebook_ids: list[str] | None, max_notebooks: int
     ) -> list[dict[str, Any]]:
         """Notebooks a recorrer: una concreta, las indicadas o todas las de la cuenta (con tope).
 
@@ -70,7 +70,8 @@ class ServerRuntime:
                 "source_ids solo tiene sentido con notebook_id: indica la notebook o quita el filtro."
             )
 
-    async def sweep(self,
+    async def sweep(
+        self,
         targets: list[dict[str, Any]],
         source_ids: list[str] | None,
         auto_sync: bool,

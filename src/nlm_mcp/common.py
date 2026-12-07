@@ -53,6 +53,7 @@ _REGEX_SCAN_BUDGET_SECONDS = 5.0
 # Las cookies de NotebookLM duran ~2 semanas: avisar a los 7 deja margen para reloguear.
 _SESSION_STALE_DAYS = 7.0
 
+
 def _front_matter(info: Any, nb: str, sid: str, exported_at: str) -> str:
     """Front matter YAML común a las exportaciones Markdown."""
     return (

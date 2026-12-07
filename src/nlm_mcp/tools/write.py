@@ -78,7 +78,9 @@ def register(mcp: MCPServer, runtime: ServerRuntime) -> None:
             parsed = urlparse(u)
             if parsed.scheme not in ("http", "https") or not parsed.netloc:
                 raise UserError("Solo se admiten URLs http(s) completas.")
-            src = await runtime.state.run(runtime.backend.add_url(nb, u, wait), timeout_factor=4 if wait else 1)
+            src = await runtime.state.run(
+                runtime.backend.add_url(nb, u, wait), timeout_factor=4 if wait else 1
+            )
             runtime.state.audit.record("add_source_url", notebook_id=nb, source_id=src.id, url=u)
             return src.to_dict()
 
@@ -99,8 +101,12 @@ def register(mcp: MCPServer, runtime: ServerRuntime) -> None:
             nb = validate_id(notebook_id, "notebook_id")
             t = validate_text(title, "title", 200)
             body = validate_text(content, "content", _MAX_TEXT_SOURCE)
-            src = await runtime.state.run(runtime.backend.add_text(nb, t, body, wait), timeout_factor=4 if wait else 1)
-            runtime.state.audit.record("add_source_text", notebook_id=nb, source_id=src.id, title=t, content=body)
+            src = await runtime.state.run(
+                runtime.backend.add_text(nb, t, body, wait), timeout_factor=4 if wait else 1
+            )
+            runtime.state.audit.record(
+                "add_source_text", notebook_id=nb, source_id=src.id, title=t, content=body
+            )
             return src.to_dict()
 
         @mcp.tool(annotations=_WRITE)
@@ -120,8 +126,12 @@ def register(mcp: MCPServer, runtime: ServerRuntime) -> None:
             file_path = resolve_upload_path(path, runtime.settings)
             # El nombre es el del archivo (no la ruta): es el que se materializa y titula la fuente.
             validate_upload_filename(file_path.name)
-            src = await runtime.state.run(runtime.backend.add_file(nb, file_path, wait), timeout_factor=6 if wait else 2)
-            runtime.state.audit.record("add_source_file", notebook_id=nb, source_id=src.id, file=file_path.name)
+            src = await runtime.state.run(
+                runtime.backend.add_file(nb, file_path, wait), timeout_factor=6 if wait else 2
+            )
+            runtime.state.audit.record(
+                "add_source_file", notebook_id=nb, source_id=src.id, file=file_path.name
+            )
             return _with_density_warning(src.to_dict(), file_path.stat().st_size, src.word_count)
 
         @mcp.tool(annotations=_WRITE)
@@ -168,7 +178,9 @@ def register(mcp: MCPServer, runtime: ServerRuntime) -> None:
             target = holder / name
             try:
                 target.write_bytes(raw)
-                src = await runtime.state.run(runtime.backend.add_file(nb, target, wait), timeout_factor=6 if wait else 2)
+                src = await runtime.state.run(
+                    runtime.backend.add_file(nb, target, wait), timeout_factor=6 if wait else 2
+                )
             finally:
                 shutil.rmtree(holder, ignore_errors=True)
             runtime.state.audit.record("add_source_base64", notebook_id=nb, source_id=src.id, file=name)
@@ -251,7 +263,8 @@ def register(mcp: MCPServer, runtime: ServerRuntime) -> None:
                 raise UserError("El formato 'custom' requiere instructions.")
             lang = (language or runtime.settings.default_language).strip()[:12]
             gen = await runtime.state.run(
-                runtime.backend.generate_report(nb, fmt, validate_ids(source_ids), lang, extra), timeout_factor=2
+                runtime.backend.generate_report(nb, fmt, validate_ids(source_ids), lang, extra),
+                timeout_factor=2,
             )
             runtime.state.audit.record(
                 "generate_report", notebook_id=nb, task_id=gen.task_id, format=fmt, instructions=extra or ""

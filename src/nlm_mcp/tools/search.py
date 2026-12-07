@@ -29,7 +29,9 @@ def register(mcp: MCPServer, runtime: ServerRuntime) -> None:
         """Búsqueda semántica de NotebookLM: fragmentos más relevantes ordenados por relevancia."""
         nb = validate_id(notebook_id, "notebook_id")
         q = validate_text(query, "query")
-        hits = await runtime.state.run(runtime.backend.search(nb, q, validate_ids(source_ids), clamp(limit, 1, 30)))
+        hits = await runtime.state.run(
+            runtime.backend.search(nb, q, validate_ids(source_ids), clamp(limit, 1, 30))
+        )
         names = await runtime.titles(nb)
         return {
             "query": q,
@@ -85,7 +87,9 @@ def register(mcp: MCPServer, runtime: ServerRuntime) -> None:
             index, searched = runtime.state.bm25_for(nb, ready)
             return index.search(q, tope), searched
 
-        encontrados, metricas = await runtime.sweep(targets, source_ids, auto_sync, scan, tool="keyword_search")
+        encontrados, metricas = await runtime.sweep(
+            targets, source_ids, auto_sync, scan, tool="keyword_search"
+        )
         results = sorted(encontrados, key=lambda r: r["score"], reverse=True)[:tope]
         return {
             "query": q,

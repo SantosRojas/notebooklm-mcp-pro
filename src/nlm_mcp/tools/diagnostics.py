@@ -109,7 +109,9 @@ def register(mcp: MCPServer, runtime: ServerRuntime) -> None:
         inicio = time.monotonic()
         deadline = inicio + espera
         while True:
-            info = (await runtime.state.run(runtime.backend.generation_status(nb, tid), timeout_factor=2)).to_dict()
+            info = (
+                await runtime.state.run(runtime.backend.generation_status(nb, tid), timeout_factor=2)
+            ).to_dict()
             status = str(info.get("status", "")).lower()
             final = (
                 status.endswith("completed") or "fail" in status or "error" in status or "removed" in status
