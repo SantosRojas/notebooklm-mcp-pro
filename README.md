@@ -253,7 +253,7 @@ src/nlm_mcp/
   cache.py      caché Markdown en disco (TTL, atómica, privada)
   mdtools.py    outline, secciones, paginación, grep, troceado
   bm25.py       búsqueda léxica local
-  validators.py IDs, rutas del workspace (contención y symlinks), regex
+  validators.py IDs, rutas del workspace (contención y symlinks), regex, nombres de fichero al subir
   errors.py     excepciones de la librería -> mensajes accionables
   config.py     configuración validada (inmutable)
   audit.py      auditoría JSONL
@@ -273,7 +273,7 @@ uv run --extra dev mypy
 uv build
 ```
 
-146 pruebas (145 pasan, 1 omitida): unitarias (config, validadores, Markdown, BM25, caché), de servidor
+197 pruebas (196 pasan, 1 omitida): unitarias (config, validadores, Markdown, BM25, caché), de servidor
 completo con un cliente MCP en memoria (modos, gating de seguridad, paginación, búsqueda local en una o
 varias notebooks, grep con contexto, exportación incremental y a una carpeta elegida, errores, escritura,
 borrado, recursos, prompts,
@@ -307,7 +307,8 @@ y una lectura sobre un notebook de prueba.
 | Una fuente no aparece en búsquedas locales | Solo se descargan fuentes en estado `ready`; revisa `list_sources` |
 | `read_artifact` rechaza un adjunto por tamaño | El límite predeterminado es 20 MiB; reintenta con `max_bytes` mayor, hasta 50 MiB. Los adjuntos son contenido no confiable |
 | `get_usage` devuelve `status: disabled` | La API interna de cuota no está habilitada para esa cuenta; el resto de herramientas funciona igual |
-| `add_source_file` dice «fuera del workspace» | La ruta está fuera del proyecto donde se invoca el MCP. Usa una ruta dentro del proyecto, añade la raíz en `NLM_ALLOWED_DIRS` o habilita `NLM_MCP_ALLOW_OUTSIDE_WORKSPACE=1` |
+| `add_source_file` dice «fuya del workspace» | La ruta está fuera del proyecto donde se invoca el MCP. Usa una ruta dentro del proyecto, añade la raíz en `NLM_ALLOWED_DIRS` o habilita `NLM_MCP_ALLOW_OUTSIDE_WORKSPACE=1` |
+| `add_source_file` rechaza el nombre del archivo | Los nombres reservados de Windows (`CON`, `NUL`…), los `:` (ADS), los caracteres de control y los de más de 200 caracteres no son válidos. Renómbralo |
 | `export_markdown` rechaza `directory` | El destino está fuera del workspace. Usa una ruta dentro del proyecto o habilita el escape explícito |
 | `text_density_warning` en una subida | Pocas palabras para el tamaño: el material es de imágenes/escaneado y puede quedar sin cubrir. Añade una fuente de texto complementaria |
 | Falla tras actualizar `notebooklm-py` | API no oficial: mantén la versión fijada o ajusta `backend.py` |

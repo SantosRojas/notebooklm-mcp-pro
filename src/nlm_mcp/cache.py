@@ -25,10 +25,12 @@ from .validators import validate_id
 
 def private_mkdir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(path, 0o700)
-    except OSError:  # p. ej. Windows
-        pass
+    # En Windows os.chmod puede tocar las ACL del usuario (Python 3.13+): solo en POSIX.
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
 
 
 def atomic_write(path: Path, data: str) -> None:
@@ -36,10 +38,12 @@ def atomic_write(path: Path, data: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(data)
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
+        # En Windows os.chmod puede tocar las ACL del usuario (Python 3.13+): solo en POSIX.
+        if os.name != "nt":
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
         os.replace(tmp, path)
     except BaseException:
         try:

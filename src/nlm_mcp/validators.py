@@ -134,3 +134,49 @@ def resolve_export_dir(raw: str, settings: Settings) -> Path:
     if path.exists() and not path.is_dir():
         raise UserError("`directory` apunta a un archivo, no a una carpeta.")
     return path
+
+
+# Nombres reservados de Windows: la comparación ignora la extensión ("CON.txt" también es "CON").
+_WIN_RESERVED_NAMES = (
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+    }
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def validate_upload_filename(name: str) -> str:
+    """Valida el nombre de un archivo que se va a subir (no una ruta).
+
+    Rechaza lo que rompería al materializar el archivo: vacío, "." y "..", caracteres
+    de control, ":" (Alternate Data Streams de NTFS), nombres reservados de Windows
+    (CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9), terminación en "." o espacio, espacio
+    inicial y longitud mayor de 200 caracteres.
+    """
+    if not isinstance(name, str):
+        raise UserError("El nombre del archivo debe ser texto.")
+    if not name or not name.strip():
+        raise UserError("El nombre del archivo no puede estar vacío.")
+    if len(name) > 200:
+        raise UserError("El nombre del archivo no puede tener más de 200 caracteres.")
+    if name in (".", ".."):
+        raise UserError("El nombre del archivo no puede ser '.' ni '..'.")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in name):
+        raise UserError("El nombre del archivo no puede contener caracteres de control.")
+    if ":" in name:
+        raise UserError("El nombre del archivo no puede contener ':'.")
+    # Reservados de Windows: se mira solo la parte anterior al primer punto ("CON.txt" es "CON").
+    if name.split(".")[0].upper() in _WIN_RESERVED_NAMES:
+        raise UserError(
+            f"'{name}' es un nombre reservado de Windows y no puede usarse como archivo. "
+            "Evita CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9."
+        )
+    if name.endswith(".") or name.endswith(" "):
+        raise UserError("El nombre del archivo no puede terminar en '.' ni en espacio.")
+    if name.startswith(" "):
+        raise UserError("El nombre del archivo no puede empezar ni terminar en espacio.")
+    return name

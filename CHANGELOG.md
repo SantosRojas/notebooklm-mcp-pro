@@ -7,6 +7,10 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 
 ### Añadido
 
+- **Validación de nombres de fichero al subir** (`add_source_file` y `add_source_base64`): se rechazan los
+  nombres reservados de Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`), los Alternate Data Streams
+  (`:`), los caracteres de control, los nombres terminados en `.` o espacio, el espacio inicial y los de más
+  de 200 caracteres.
 - **Workspace del proyecto**: el servidor trabaja por defecto sobre el directorio donde se invoca
   (`NLM_WORKSPACE`, por defecto el cwd). `add_source_file` y `export_markdown` aceptan rutas dentro del
   proyecto sin configurar carpetas estáticas; `NLM_ALLOWED_DIRS` añade raíces extra y
@@ -113,6 +117,10 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 
 ### Corregido
 
+- **`clear_cache` de un notebook individual queda auditado** (evento `cache_clear` con su `notebook_id`):
+  antes solo se registraba el barrido completo (`cache_purge_all`).
+- **Los permisos POSIX de la caché (`0700`/`0600`) ya no se aplican en Windows**: `os.chmod` puede interferir
+  con las ACL del usuario a partir de Python 3.13.
 - **Caché tolerante a metadatos corruptos**: `fetched_at` nulo, no numérico, un JSON que no es un objeto
   o un archivo a medias ya no lanzan `TypeError`/`AttributeError`; se tratan como *cache miss* y las tools
   siguen funcionando. Se añadieron pruebas para `null`, texto, listas y JSON inválido.

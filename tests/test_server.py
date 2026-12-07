@@ -587,6 +587,68 @@ async def test_add_source_file_avisa_de_poca_densidad_de_texto(make_server, back
     assert density_warning(505_000, None) is None
 
 
+async def test_add_source_file_rejects_invalid_filename(make_server, backend, tmp_path):
+    """add_source_file valida el nombre del archivo antes de llamar al backend."""
+    from nlm_mcp.models import SourceInfo
+
+    async def add_file_ok(nb, path, wait):
+        backend.calls.append(("add_file", str(path)))
+        return SourceInfo("src-new", path.name, "pdf", "ready")
+
+    backend.add_file = add_file_ok
+    docs = tmp_path / "docs"
+    docs.mkdir()
+
+    server, _ = make_server(NLM_MCP_MODE="readwrite")
+
+    # Nombres válidos: pasan y llegan al backend.
+    for name in ("document.pdf", "file.txt", "mi-archivo.md"):
+        (docs / name).write_bytes(b"test")
+    async with Client(server) as c:
+        for name in ("document.pdf", "file.txt", "mi-archivo.md"):
+            err, _ = await call(c, "add_source_file", {"notebook_id": NB, "path": str(docs / name)})
+            assert not err, f"Falló con nombre válido: {name}"
+    assert len([c for c in backend.calls if c[0] == "add_file"]) == 3
+
+    # Nombres inválidos pero representables en disco (los reservados de Windows no se
+    # pueden crear en todas las plataformas): espacio inicial y longitud máxima.
+    invalidos = [" informe.pdf", "x" * 201 + ".pdf"]
+    for name in invalidos:
+        (docs / name).write_bytes(b"test")
+    async with Client(server) as c:
+        for name in invalidos:
+            err, msg = await call(c, "add_source_file", {"notebook_id": NB, "path": str(docs / name)})
+            assert err, f"No rechazó el nombre inválido: {name[:20]!r}"
+            assert "nombre" in msg.lower()
+    # Ningún nombre inválido llegó al backend.
+    assert len([c for c in backend.calls if c[0] == "add_file"]) == 3
+
+
+async def test_add_source_base64_rejects_invalid_filename(make_server, backend):
+    """add_source_base64 valida el nombre antes de materializar el temporal."""
+    server, _ = make_server(NLM_MCP_MODE="readwrite")
+    async with Client(server) as c:
+        err, _ = await call(
+            c,
+            "add_source_base64",
+            {"notebook_id": NB, "filename": "document.pdf", "content_base64": "JVBERi0xLjc="},
+        )
+        assert not err
+        llamadas_ok = len([c for c in backend.calls if c[0] == "add_file"])
+        assert llamadas_ok == 1
+
+        for nombre in ("CON", "PRN.pdf", "AUX.md", "NUL.txt", "COM1", "LPT1.dat", " informe.pdf"):
+            err, msg = await call(
+                c,
+                "add_source_base64",
+                {"notebook_id": NB, "filename": nombre, "content_base64": "JVBERi0xLjc="},
+            )
+            assert err, f"No rechazó el nombre: {nombre!r}"
+            assert "nombre" in msg.lower()
+            # El backend no se toca con nombres inválidos.
+            assert len([c for c in backend.calls if c[0] == "add_file"]) == llamadas_ok
+
+
 async def test_health_check_expone_rutas_solo_si_se_pide(make_server, tmp_path):
     server, _ = make_server(NLM_MCP_MODE="readwrite")
     async with Client(server) as c:
@@ -862,6 +924,23 @@ async def test_clear_cache_purge_all(make_server, tmp_path):
         # llamada sin argumentos: mensaje accionable
         err, msg = await call(c, "clear_cache", {})
         assert err and "purge_all" in msg
+
+
+async def test_clear_cache_individual_records_audit(make_server, tmp_path):
+    """El borrado de un notebook individual debe dejar rastro en la auditoría."""
+    server, _ = make_server()
+    async with Client(server) as c:
+        err, data = await call(c, "sync_notebook", {"notebook_id": NB})
+        assert not err and data["downloaded"] == 2
+
+        err, data = await call(c, "clear_cache", {"notebook_id": NB})
+        assert not err and data["cleared"] is True and data["notebook_id"] == NB
+
+        audit = (tmp_path / "audit.jsonl").read_text(encoding="utf-8")
+        entradas = [json.loads(line) for line in audit.strip().splitlines() if line.strip()]
+        eventos = [e for e in entradas if e.get("tool") == "cache_clear"]
+        assert len(eventos) == 1
+        assert eventos[0].get("notebook_id") == NB
 
 
 async def test_keyword_search_entre_notebooks_etiqueta_origen(make_server):

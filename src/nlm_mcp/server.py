@@ -71,6 +71,7 @@ from .validators import (
     validate_ids,
     validate_regex,
     validate_text,
+    validate_upload_filename,
 )
 
 NotebookId = Annotated[str, Field(description="ID del notebook (obtenlo con list_notebooks).")]
@@ -1388,6 +1389,7 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
         state.cache.invalidate(nb)
         shutil.rmtree(settings.export_root / nb, ignore_errors=True)
         custom = _pop_export_dirs(state, nb)
+        state.audit.record("cache_clear", notebook_id=nb)
         return {"notebook_id": nb, "cleared": True, "custom_exports_kept": custom}
 
     # ═════════════════════════ escritura (solo NLM_MCP_MODE=readwrite) ═════════════════════════
@@ -1474,6 +1476,8 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             """Sube un archivo local (PDF, DOCX, MD, TXT, audio...) como fuente. Solo desde el workspace."""
             nb = validate_id(notebook_id, "notebook_id")
             file_path = resolve_upload_path(path, settings)
+            # El nombre es el del archivo (no la ruta): es el que se materializa y titula la fuente.
+            validate_upload_filename(file_path.name)
             src = await state.run(backend.add_file(nb, file_path, wait), timeout_factor=6 if wait else 2)
             state.audit.record("add_source_file", notebook_id=nb, source_id=src.id, file=file_path.name)
             return _with_density_warning(src.to_dict(), file_path.stat().st_size, src.word_count)
@@ -1498,7 +1502,9 @@ def build_server(settings: Settings, backend: Backend | None = None) -> MCPServe
             del agente: los bytes van del origen a NotebookLM a través de un temporal efímero.
             """
             nb = validate_id(notebook_id, "notebook_id")
-            name = validate_text(filename, "filename", 200)
+            # Mismas reglas que en add_source_file: el nombre es el que se materializa
+            # en el temporal y el que titula la fuente en NotebookLM.
+            name = validate_upload_filename(filename)
             if Path(name).name != name or "/" in name or "\\" in name:
                 raise UserError("filename debe ser un nombre simple, sin rutas ni separadores.")
 

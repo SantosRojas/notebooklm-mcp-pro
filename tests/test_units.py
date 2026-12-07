@@ -18,6 +18,7 @@ from nlm_mcp.validators import (
     resolve_upload_path,
     validate_id,
     validate_regex,
+    validate_upload_filename,
 )
 
 
@@ -242,6 +243,24 @@ def test_cache_roundtrip_ttl_and_perms(tmp_path):
     assert cache.get("nb", "s1") is None
 
 
+def test_cache_permissions_are_only_applied_on_posix(tmp_path, monkeypatch):
+    """os.chmod solo en POSIX: en Windows puede interferir con las ACL del usuario (Python 3.13+)."""
+    from nlm_mcp import cache
+
+    llamadas: list[tuple] = []
+    monkeypatch.setattr(cache.os, "chmod", lambda *a: llamadas.append(a))
+
+    monkeypatch.setattr(cache.os, "name", "nt")
+    cache.private_mkdir(tmp_path / "win")
+    cache.atomic_write(tmp_path / "win" / "dato.md", "contenido")
+    assert llamadas == []
+
+    monkeypatch.setattr(cache.os, "name", "posix")
+    cache.private_mkdir(tmp_path / "posix")
+    cache.atomic_write(tmp_path / "posix" / "dato.md", "contenido")
+    assert [modo for _, modo in llamadas] == [0o700, 0o600]
+
+
 def test_cache_char_count_falls_back_for_existing_metadata(tmp_path):
     cache = SourceCache(tmp_path, ttl=1000)
     cache.put("nb", SourceContent("s1", "T", "contenido", 9))
@@ -419,6 +438,71 @@ def test_audit_concurrent_writes_do_not_lose_entries(tmp_path):
     lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert len(lines) == total * writers
     assert {json.loads(line)["n"] for line in lines} == set(range(total * writers))
+
+
+# ── validate_upload_filename ──
+@pytest.mark.parametrize(
+    ("nombre", "mensaje"),
+    [
+        ("", "no puede estar vacío"),
+        ("   ", "no puede estar vacío"),
+        (".", r"no puede ser '\.'"),
+        ("..", r"no puede ser '\.'"),
+        ("a\x00b.txt", "caracteres de control"),
+        ("a\x1fb.txt", "caracteres de control"),
+        ("a\x7fb.txt", "caracteres de control"),
+        ("nota:alternativa.txt", "no puede contener ':'"),
+        ("archivo.txt.", r"no puede terminar en '\.'"),
+        ("archivo.txt ", "no puede terminar en"),
+        (" archivo.txt", "no puede empezar"),
+        ("x" * 201, "más de 200 caracteres"),
+    ],
+)
+def test_validate_upload_filename_rejects_invalid(nombre, mensaje):
+    with pytest.raises(UserError, match=mensaje):
+        validate_upload_filename(nombre)
+
+
+@pytest.mark.parametrize(
+    "nombre",
+    [
+        "CON",
+        "con",
+        "Con.txt",
+        "PRN.pdf",
+        "AUX",
+        "aux.md",
+        "NUL",
+        "nul.txt",
+        "COM1",
+        "com9.txt",
+        "LPT1",
+        "lpt5.csv",
+    ],
+)
+def test_validate_upload_filename_rejects_windows_reserved(nombre):
+    with pytest.raises(UserError, match="reservado de Windows"):
+        validate_upload_filename(nombre)
+
+
+def test_validate_upload_filename_accepts_valid_names():
+    validos = [
+        "document.pdf",
+        "file.txt",
+        "mi-documento.md",
+        "report_final_v2.pdf",
+        "a.txt",
+        "COM10.txt",  # solo COM1-COM9 y LPT1-LPT9 están reservados
+        "consenso.pdf",  # empieza como un reservado pero no lo es
+        "x" * 196 + ".txt",  # 200 caracteres exactos
+    ]
+    for nombre in validos:
+        assert validate_upload_filename(nombre) == nombre
+
+
+def test_validate_upload_filename_rejects_non_string():
+    with pytest.raises(UserError, match="debe ser texto"):
+        validate_upload_filename(None)  # type: ignore[arg-type]
 
 
 # ── contrato de argumentos ──
