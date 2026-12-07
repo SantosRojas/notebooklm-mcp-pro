@@ -29,10 +29,11 @@ def _acquire(fd: int) -> None:
     if os.name == "nt":
         import msvcrt
 
+        _msvcrt: Any = msvcrt  # typeshed en Linux no declara locking/LK_LOCK
         if os.fstat(fd).st_size == 0:
             os.write(fd, b"\0")  # msvcrt no bloquea más allá del final del archivo
         os.lseek(fd, 0, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        _msvcrt.locking(fd, _msvcrt.LK_LOCK, 1)
     else:
         import fcntl
 
@@ -44,8 +45,9 @@ def _release(fd: int) -> None:
     if os.name == "nt":
         import msvcrt
 
+        _msvcrt: Any = msvcrt  # typeshed en Linux no declara locking/LK_UNLCK
         os.lseek(fd, 0, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        _msvcrt.locking(fd, _msvcrt.LK_UNLCK, 1)
     else:
         import fcntl
 
