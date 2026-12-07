@@ -20,11 +20,23 @@ from notebooklm import (
     RelevantChunk,
     Source,
 )
-from notebooklm.types import NotebookDescription, SourceFulltext, SourceGuide, SourceStatus
+from notebooklm.types import (
+    AudioFormat,
+    InfographicOrientation,
+    MindMapResult,
+    NotebookDescription,
+    QuizDifficulty,
+    QuizQuantity,
+    SlideDeckFormat,
+    SourceFulltext,
+    SourceGuide,
+    SourceStatus,
+    VideoFormat,
+)
 
 from nlm_mcp.backend import NotebookLMBackend, _label
 from nlm_mcp.errors import ArtifactSizeLimitError
-from nlm_mcp.models import ArtifactContent
+from nlm_mcp.models import ArtifactContent, MindMapInfo
 
 NOW = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -124,6 +136,69 @@ async def test_chat_notes_artifacts(backend):
     g = await backend.generate_report("nb1", "briefing_doc", None, "es", None)
     assert g.task_id == "t1" and g.status == "pending"
     assert (await backend.generation_status("nb1", "t1")).status == "completed"
+
+
+async def test_generate_artifact_maps_kind_and_options(backend):
+    calls = {}
+
+    def generated(name):
+        async def fn(notebook_id, **kwargs):
+            calls[name] = (notebook_id, kwargs)
+            return GenerationStatus(task_id=f"t-{name}", status="pending")
+
+        return fn
+
+    async def mind_map(notebook_id, **kwargs):
+        calls["mind_map"] = (notebook_id, kwargs)
+        return MindMapResult({"root": "x"}, "note-mm", NOW)
+
+    backend._client.artifacts = _Ns(
+        generate_audio=generated("audio"),
+        generate_video=generated("video"),
+        generate_quiz=generated("quiz"),
+        generate_flashcards=generated("flashcards"),
+        generate_infographic=generated("infographic"),
+        generate_slide_deck=generated("slide_deck"),
+        generate_data_table=generated("data_table"),
+        generate_mind_map=mind_map,
+    )
+
+    audio = await backend.generate_artifact("nb1", "audio", ["s1"], "es", "pista", "brief", None, None)
+    assert audio.task_id == "t-audio"
+    assert calls["audio"] == (
+        "nb1",
+        {
+            "source_ids": ["s1"],
+            "language": "es",
+            "instructions": "pista",
+            "audio_format": AudioFormat.BRIEF,
+        },
+    )
+
+    video = await backend.generate_artifact("nb1", "video", None, "es", None, "cinematic", None, None)
+    assert video.task_id == "t-video"
+    assert calls["video"][1]["video_format"] is VideoFormat.CINEMATIC
+
+    quiz = await backend.generate_artifact("nb1", "quiz", None, None, "x", None, "more", "hard")
+    assert quiz.task_id == "t-quiz"
+    assert calls["quiz"][1]["quantity"] is QuizQuantity.MORE
+    assert calls["quiz"][1]["difficulty"] is QuizDifficulty.HARD
+    assert "language" not in calls["quiz"][1]
+
+    info = await backend.generate_artifact("nb1", "mind_map", None, "es", "x", None, None, None)
+    assert isinstance(info, MindMapInfo)
+    assert info.note_id == "note-mm" and info.status == "completed"
+    assert info.created_at is not None and info.created_at.startswith("2026-10-01")
+    assert calls["mind_map"][1] == {"source_ids": None, "language": "es", "instructions": "x"}
+
+    await backend.generate_artifact("nb1", "infographic", None, "es", None, "portrait", None, None)
+    assert calls["infographic"][1]["orientation"] is InfographicOrientation.PORTRAIT
+
+    await backend.generate_artifact("nb1", "slide_deck", None, "es", None, "presenter_slides", None, None)
+    assert calls["slide_deck"][1]["slide_format"] is SlideDeckFormat.PRESENTER_SLIDES
+
+    table = await backend.generate_artifact("nb1", "data_table", None, "es", None, None, None, None)
+    assert table.task_id == "t-data_table"
 
 
 @pytest.mark.parametrize(

@@ -116,6 +116,15 @@ class GenerationInfo(_Model):
 
 
 @dataclass
+class MindMapInfo(_Model):
+    """Resultado de un mapa mental síncrono: queda guardado como nota, no como tarea."""
+
+    note_id: str | None = None
+    status: str = "completed"
+    created_at: str | None = None
+
+
+@dataclass
 class UsageWindowInfo(_Model):
     kind: str = "unknown"
     used_percent: float | None = None

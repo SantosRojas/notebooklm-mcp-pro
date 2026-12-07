@@ -27,6 +27,7 @@ from .models import (
     ChunkHit,
     Citation,
     GenerationInfo,
+    MindMapInfo,
     NotebookInfo,
     NotebookOverview,
     NoteInfo,
@@ -113,6 +114,17 @@ class Backend(Protocol):
         language: str,
         instructions: str | None,
     ) -> GenerationInfo: ...
+    async def generate_artifact(
+        self,
+        notebook_id: str,
+        kind: str,
+        source_ids: Sequence[str] | None,
+        language: str | None,
+        instructions: str | None,
+        variant: str | None,
+        quantity: str | None,
+        difficulty: str | None,
+    ) -> GenerationInfo | MindMapInfo: ...
     # ── destructivo ──
     async def delete_source(self, notebook_id: str, source_id: str) -> None: ...
     async def delete_notebook(self, notebook_id: str) -> None: ...
@@ -477,6 +489,90 @@ class NotebookLMBackend:
             custom_prompt=instructions if report_format == "custom" else None,
             extra_instructions=instructions if report_format != "custom" else None,
         )
+        return _generation(status)
+
+    async def generate_artifact(
+        self,
+        notebook_id: str,
+        kind: str,
+        source_ids: Sequence[str] | None,
+        language: str | None,
+        instructions: str | None,
+        variant: str | None,
+        quantity: str | None,
+        difficulty: str | None,
+    ) -> GenerationInfo | MindMapInfo:
+        from notebooklm import (
+            AudioFormat,
+            InfographicOrientation,
+            QuizDifficulty,
+            QuizQuantity,
+            SlideDeckFormat,
+            VideoFormat,
+        )
+
+        c = await self._c()
+        ids = list(source_ids) if source_ids else None
+        if kind == "mind_map":
+            # Síncrono: la librería devuelve el árbol y lo persiste como nota (no hay task_id).
+            result = await c.artifacts.generate_mind_map(
+                notebook_id, source_ids=ids, language=language, instructions=instructions
+            )
+            return MindMapInfo(note_id=result.note_id, created_at=_iso(result.created_at))
+        if kind == "audio":
+            status = await c.artifacts.generate_audio(
+                notebook_id,
+                source_ids=ids,
+                language=language,
+                instructions=instructions,
+                audio_format=AudioFormat[variant.upper()] if variant else None,
+            )
+        elif kind == "video":
+            status = await c.artifacts.generate_video(
+                notebook_id,
+                source_ids=ids,
+                language=language,
+                instructions=instructions,
+                video_format=VideoFormat[variant.upper()] if variant else None,
+            )
+        elif kind == "quiz":
+            status = await c.artifacts.generate_quiz(
+                notebook_id,
+                source_ids=ids,
+                instructions=instructions,
+                quantity=QuizQuantity[quantity.upper()] if quantity else None,
+                difficulty=QuizDifficulty[difficulty.upper()] if difficulty else None,
+            )
+        elif kind == "flashcards":
+            status = await c.artifacts.generate_flashcards(
+                notebook_id,
+                source_ids=ids,
+                instructions=instructions,
+                quantity=QuizQuantity[quantity.upper()] if quantity else None,
+                difficulty=QuizDifficulty[difficulty.upper()] if difficulty else None,
+            )
+        elif kind == "infographic":
+            status = await c.artifacts.generate_infographic(
+                notebook_id,
+                source_ids=ids,
+                language=language,
+                instructions=instructions,
+                orientation=InfographicOrientation[variant.upper()] if variant else None,
+            )
+        elif kind == "slide_deck":
+            status = await c.artifacts.generate_slide_deck(
+                notebook_id,
+                source_ids=ids,
+                language=language,
+                instructions=instructions,
+                slide_format=SlideDeckFormat[variant.upper()] if variant else None,
+            )
+        elif kind == "data_table":
+            status = await c.artifacts.generate_data_table(
+                notebook_id, source_ids=ids, language=language, instructions=instructions
+            )
+        else:  # pragma: no cover - la tool valida el catálogo antes de llegar aquí
+            raise ValueError(f"kind de artefacto no soportado: {kind}")
         return _generation(status)
 
     # ── destructivo ──

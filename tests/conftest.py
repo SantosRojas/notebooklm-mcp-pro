@@ -15,6 +15,7 @@ from nlm_mcp.models import (
     ChunkHit,
     Citation,
     GenerationInfo,
+    MindMapInfo,
     NotebookInfo,
     NotebookOverview,
     NoteInfo,
@@ -166,6 +167,16 @@ class FakeBackend:
     async def generate_report(self, nb, fmt, source_ids, language, instructions):
         self.calls.append(("generate_report", fmt, language, instructions))
         return GenerationInfo("task-1", "pending")
+
+    async def generate_artifact(
+        self, nb, kind, source_ids, language, instructions, variant, quantity, difficulty
+    ):
+        self.calls.append(
+            ("generate_artifact", nb, kind, language, variant, quantity, difficulty, instructions)
+        )
+        if kind == "mind_map":
+            return MindMapInfo(note_id="note-mm", created_at="2026-12-07T00:00:00+00:00")
+        return GenerationInfo(f"task-{kind}", "pending")
 
     async def delete_source(self, nb, sid):
         self.deleted.append(sid)

@@ -48,6 +48,7 @@ async def test_readonly_registers_no_write_tools(make_server):
         "add_source_file",
         "add_source_base64",
         "rename_notebook",
+        "generate_artifact",
         "delete_source",
         "delete_notebook",
         "delete_note",
@@ -73,9 +74,46 @@ async def test_readonly_registers_no_write_tools(make_server):
 async def test_readwrite_without_destructive(make_server):
     names = await tool_names(make_server(NLM_MCP_MODE="readwrite")[0])
     assert {"create_notebook", "add_source_url", "generate_report", "update_note", "rename_notebook"} <= names
+    assert "generate_artifact" in names
     # la subida de bytes en memoria no depende del modo destructivo ni pierde el gate de carpetas
     assert "add_source_base64" in names
     assert "delete_source" not in names and "delete_notebook" not in names and "delete_note" not in names
+
+
+async def test_generate_artifact_dispatches_kinds(make_server, backend):
+    server, _ = make_server(NLM_MCP_MODE="readwrite")
+    async with Client(server) as c:
+        _, audio = await call(
+            c,
+            "generate_artifact",
+            {"notebook_id": NB, "kind": "audio", "variant": "brief", "language": "es"},
+        )
+        assert audio["kind"] == "audio" and audio["task_id"] == "task-audio"
+        _, quiz = await call(
+            c,
+            "generate_artifact",
+            {"notebook_id": NB, "kind": "quiz", "quantity": "more", "difficulty": "hard"},
+        )
+        assert quiz["kind"] == "quiz" and quiz["task_id"] == "task-quiz"
+        _, mm = await call(c, "generate_artifact", {"notebook_id": NB, "kind": "mind_map"})
+        assert mm["kind"] == "mind_map" and mm["note_id"] == "note-mm" and mm["status"] == "completed"
+    assert ("generate_artifact", NB, "audio", "es", "brief", None, None, None) in backend.calls
+    assert ("generate_artifact", NB, "quiz", None, None, "more", "hard", None) in backend.calls
+
+
+async def test_generate_artifact_rejects_invalid_options(make_server):
+    async with Client(make_server(NLM_MCP_MODE="readwrite")[0]) as c:
+        cases = [
+            ({"notebook_id": NB, "kind": "podcast"}, "kind debe ser"),
+            ({"notebook_id": NB, "kind": "audio", "variant": "square"}, "variant debe ser uno de"),
+            ({"notebook_id": NB, "kind": "quiz", "variant": "brief"}, "variant no se aplica"),
+            ({"notebook_id": NB, "kind": "quiz", "language": "es"}, "language no se aplica"),
+            ({"notebook_id": NB, "kind": "audio", "quantity": "more"}, "quantity solo se aplica"),
+            ({"notebook_id": NB, "kind": "audio", "difficulty": "hard"}, "difficulty solo se aplica"),
+        ]
+        for args, needle in cases:
+            err, msg = await call(c, "generate_artifact", args)
+            assert err and needle in msg, (args, msg)
 
 
 async def test_destructive_requires_flag_and_readwrite(make_server):

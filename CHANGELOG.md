@@ -31,6 +31,10 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
   `uv` y GitHub Actions; `SECURITY.md`, `CONTRIBUTING.md` y plantillas de issue/PR.
 - `read_artifact` lee y pagina informes, cuestionarios, tarjetas, mapas mentales y tablas; devuelve audio e infografías como contenido MCP multimedia y vídeo/presentaciones como adjuntos binarios. Los adjuntos tienen límite predeterminado de 20 MiB (máximo 50 MiB).
 - `save_artifact` descarga a disco cualquier artefacto descargable (informes, cuestionarios, tarjetas, mapas, tablas, audio, vídeo, infografías y presentaciones) con el mismo límite de 20 MiB/50 MiB: los binarios se escriben tal cual y no viajan como base64 por el contexto del agente. `directory` elige la carpeta dentro del workspace y el nombre se deriva del título y del ID.
+- `generate_artifact` genera los demás artefactos de Studio con un solo esquema (`readwrite`): audio,
+  vídeo, quiz, flashcards, mapa mental, infografía, presentación y tabla de datos. `kind` elige el tipo;
+  `variant`, `quantity` y `difficulty` ajustan las opciones; audio/vídeo/etc. devuelven `task_id` y el
+  mapa mental queda guardado como nota (`note_id`).
 - `health_check` informa la **antigüedad de la sesión** (`session.age_days`, `stale` a partir de 7 días) con
   un aviso de reloguear: la caducidad de las cookies de Google no avisa y rompía las lecturas sin diagnóstico.
 - `export_markdown` (notebook completo) es **incremental**: guarda el hash de cada fuente en `.manifest.json`, reescribe
@@ -91,8 +95,8 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 
 - **`read_report` se retira**: `read_artifact` ya lee los informes con paginación, así que el flujo
   `generate_report` → `get_generation_status` → `read_artifact` cubre el mismo caso sin mantener dos
-  herramientas para lo mismo. El catálogo sigue en 38 tools (24 en `readonly`).
-- **`server.py` deja de ser un monolito**: el registro de las 38 herramientas se reparte por dominio en
+  herramientas para lo mismo. El catálogo pasa a 39 tools (24 en `readonly`).
+- **`server.py` deja de ser un monolito**: el registro de las 39 herramientas se reparte por dominio en
   `nlm_mcp/tools/` (`diagnostics`, `notebooks`, `sources`, `search`, `chat`, `notes`, `artifacts`, `cache`,
   `export`, `write`, `destructive`, `resources`, `prompts`); el estado compartido vive en `runtime.py` (`ServerRuntime`) y las
   constantes/helpers sin estado en `common.py`. Cambio puramente estructural —mismos nombres, esquemas,
@@ -132,7 +136,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
   tope). `notebooks_scanned` se calcula ahora a partir de esa lista, de modo que ambos campos no pueden
   contradecirse.
 - Verificación de calidad ampliada a `ruff format --check` y a las pruebas del barrido entre notebooks
-  (145 pasaron, 1 omitida). El catálogo de solo lectura sigue en 24; `readwrite` pasa a +10 tools.
+  (210 pasaron, 1 omitida). El catálogo de solo lectura sigue en 24; `readwrite` pasa a +11 tools.
 
 ### Corregido
 
