@@ -21,7 +21,6 @@ _KINDS = (
     "mind_map",
     "infographic",
     "slide_deck",
-    "data_table",
 )
 _VARIANTS = {
     "audio": ("deep_dive", "brief", "critique", "debate"),
@@ -30,7 +29,7 @@ _VARIANTS = {
     "slide_deck": ("detailed_deck", "presenter_slides"),
 }
 _QUIZ_KINDS = frozenset({"quiz", "flashcards"})
-_LANGUAGE_KINDS = frozenset({"audio", "video", "mind_map", "infographic", "slide_deck", "data_table"})
+_LANGUAGE_KINDS = frozenset({"audio", "video", "mind_map", "infographic", "slide_deck"})
 _QUANTITIES = ("fewer", "standard", "more")
 _DIFFICULTIES = ("easy", "medium", "hard")
 
@@ -84,12 +83,13 @@ def register(mcp: MCPServer, runtime: ServerRuntime) -> None:
                 str | None, Field(description="Solo quiz y flashcards: easy, medium, hard.")
             ] = None,
         ) -> dict[str, Any]:
-            """Genera un artefacto de Studio: audio, vídeo, quiz, tarjetas, mapa, infografía, presentación o tabla.
+            """Genera un artefacto de Studio: audio, vídeo, quiz, tarjetas, mapa, infografía o presentación.
 
-            Audio, vídeo, quiz, tarjetas, infografía, presentación y tabla son **asíncronos**: devuelven
+            Audio, vídeo, quiz, tarjetas, infografía y presentación son **asíncronos**: devuelven
             `task_id`; sigue el estado con `get_generation_status` y localiza el resultado con
             `list_artifacts` (después `read_artifact` o `save_artifact`). `mind_map` es síncrono y queda
-            guardado como nota: devuelve `note_id` para leerlo con `read_note`."""
+            guardado como nota: devuelve `note_id` para leerlo con `read_note`. Las tablas de datos
+            existentes se pueden leer y exportar, pero Google ya no permite crear nuevas."""
             nb = validate_id(notebook_id, "notebook_id")
             normalized = (kind or "").strip().lower()
             if normalized not in _KINDS:

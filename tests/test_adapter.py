@@ -159,7 +159,6 @@ async def test_generate_artifact_maps_kind_and_options(backend):
         generate_flashcards=generated("flashcards"),
         generate_infographic=generated("infographic"),
         generate_slide_deck=generated("slide_deck"),
-        generate_data_table=generated("data_table"),
         generate_mind_map=mind_map,
     )
 
@@ -196,9 +195,6 @@ async def test_generate_artifact_maps_kind_and_options(backend):
 
     await backend.generate_artifact("nb1", "slide_deck", None, "es", None, "presenter_slides", None, None)
     assert calls["slide_deck"][1]["slide_format"] is SlideDeckFormat.PRESENTER_SLIDES
-
-    table = await backend.generate_artifact("nb1", "data_table", None, "es", None, None, None, None)
-    assert table.task_id == "t-data_table"
 
 
 @pytest.mark.parametrize(

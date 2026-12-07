@@ -567,10 +567,6 @@ class NotebookLMBackend:
                 instructions=instructions,
                 slide_format=SlideDeckFormat[variant.upper()] if variant else None,
             )
-        elif kind == "data_table":
-            status = await c.artifacts.generate_data_table(
-                notebook_id, source_ids=ids, language=language, instructions=instructions
-            )
         else:  # pragma: no cover - la tool valida el catálogo antes de llegar aquí
             raise ValueError(f"kind de artefacto no soportado: {kind}")
         return _generation(status)

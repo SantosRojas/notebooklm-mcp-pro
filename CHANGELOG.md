@@ -32,9 +32,10 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 - `read_artifact` lee y pagina informes, cuestionarios, tarjetas, mapas mentales y tablas; devuelve audio e infografías como contenido MCP multimedia y vídeo/presentaciones como adjuntos binarios. Los adjuntos tienen límite predeterminado de 20 MiB (máximo 50 MiB).
 - `save_artifact` descarga a disco cualquier artefacto descargable (informes, cuestionarios, tarjetas, mapas, tablas, audio, vídeo, infografías y presentaciones) con el mismo límite de 20 MiB/50 MiB: los binarios se escriben tal cual y no viajan como base64 por el contexto del agente. `directory` elige la carpeta dentro del workspace y el nombre se deriva del título y del ID.
 - `generate_artifact` genera los demás artefactos de Studio con un solo esquema (`readwrite`): audio,
-  vídeo, quiz, flashcards, mapa mental, infografía, presentación y tabla de datos. `kind` elige el tipo;
+  vídeo, quiz, flashcards, mapa mental, infografía y presentación. `kind` elige el tipo;
   `variant`, `quantity` y `difficulty` ajustan las opciones; audio/vídeo/etc. devuelven `task_id` y el
-  mapa mental queda guardado como nota (`note_id`).
+  mapa mental queda guardado como nota (`note_id`). Las tablas de datos existentes se siguen leyendo y
+  exportando, pero Google ya no permite crear tablas nuevas.
 - `health_check` informa la **antigüedad de la sesión** (`session.age_days`, `stale` a partir de 7 días) con
   un aviso de reloguear: la caducidad de las cookies de Google no avisa y rompía las lecturas sin diagnóstico.
 - `export_markdown` (notebook completo) es **incremental**: guarda el hash de cada fuente en `.manifest.json`, reescribe

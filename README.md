@@ -188,12 +188,13 @@ memoria, p. ej. un adjunto de correo: pasan por un temporal efímero del sistema
 contexto del agente), `rename_source`, `create_note`, `update_note`, `generate_report`
 (asíncrona: luego `get_generation_status` y `read_artifact`) y `generate_artifact`.
 
-`generate_artifact` genera audio, vídeo, quiz, flashcards, mapa mental, infografía, presentación o
-tabla de datos con un solo esquema: `kind` elige el tipo, `source_ids` acota las fuentes y `variant`,
+`generate_artifact` genera audio, vídeo, quiz, flashcards, mapa mental, infografía o presentación
+con un solo esquema: `kind` elige el tipo, `source_ids` acota las fuentes y `variant`,
 `quantity` y `difficulty` ajustan las opciones de cada tipo (`variant` para audio/vídeo/infografía/
 presentación; `quantity` y `difficulty` para quiz/flashcards). Salvo `mind_map` (síncrono, queda como
 nota), devuelve `task_id` para seguirlo con `get_generation_status` y descargarlo con `read_artifact`
-o `save_artifact`.
+o `save_artifact`. Las tablas de datos existentes se pueden leer y exportar, pero Google ya no permite
+crear tablas nuevas.
 
 ### Con `readwrite` + `NLM_MCP_ALLOW_DESTRUCTIVE=1` — +4
 
@@ -214,7 +215,7 @@ así el agente tiene que consultarlo (y tú confirmarlo) en lugar de reintentar 
 5. `export_markdown` si el agente va a trabajar con sus herramientas de archivos (`directory` para
    dejar los `.md` donde te interese). `save_artifact` hace lo mismo con cualquier artefacto de Studio.
 6. `generate_report` crea informes y `generate_artifact` crea audio, vídeo, quiz, tarjetas, mapas,
-   infografías, presentaciones o tablas (requiere `readwrite`). Salvo `mind_map` (síncrono, queda como
+   infografías o presentaciones (requiere `readwrite`). Salvo `mind_map` (síncrono, queda como
    nota), devuelven `task_id`: síguelo con `get_generation_status` y descarga con `read_artifact` o
    `save_artifact`.
 
